@@ -1,0 +1,730 @@
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::fmt;
+use uuid::Uuid;
+
+pub const DEFAULT_BASE_URL: &str = "https://mirapoi.jp";
+pub const DEFAULT_TIMEOUT_SECS: u64 = 20;
+pub const APP_PLATFORM_HEADER: &str = "x-app-platform";
+pub const DEFAULT_APP_PLATFORM: &str = "android";
+pub const EXPO_ORIGIN_HEADER: &str = "expo-origin";
+pub const DEFAULT_EXPO_ORIGIN: &str = "mirapoi://";
+
+pub const EXIT_OK: i32 = 0;
+pub const EXIT_IO_OR_CONFIG: i32 = 1;
+pub const EXIT_VALIDATION_OR_ABORT: i32 = 2;
+pub const EXIT_AUTH_FAILURE: i32 = 3;
+pub const EXIT_API_ERROR: i32 = 4;
+pub const EXIT_NOT_SENT_RETRYABLE: i32 = 5;
+pub const EXIT_OUTCOME_UNKNOWN: i32 = 6;
+
+pub const QUESTION_CATEGORIES: &[&str] = &[
+    "baseball",
+    "soccer",
+    "basketball",
+    "crypto",
+    "weather",
+    "market",
+    "other",
+];
+
+pub const QUESTION_STATUSES: &[&str] = &["open", "settled"];
+
+pub const GENDERS: &[&str] = &["male", "female", "unspecified"];
+
+pub const OCCUPATIONS: &[&str] = &[
+    "employee",
+    "student",
+    "homemaker",
+    "freelancer",
+    "part_timer",
+    "other",
+];
+
+pub const INTERESTS: &[&str] = &[
+    "sports",
+    "politics_economy",
+    "lifestyle",
+    "entertainment",
+    "celebrity",
+    "anime_game",
+];
+
+pub const CURRENCIES: &[&str] = &["coin", "point"];
+
+#[derive(Debug, Clone)]
+pub enum AppError {
+    Validation(String),
+    ConfirmationDeclined(String),
+    AuthRequired(String),
+    AuthRejected {
+        status: u16,
+        message: String,
+    },
+    Api {
+        status: u16,
+        message: String,
+        body: Option<serde_json::Value>,
+    },
+    RouteMismatch {
+        status: u16,
+        message: String,
+    },
+    NotSentRetryable(String),
+    OutcomeUnknownDoNotRetry(String),
+    Config(String),
+    Io(String),
+}
+
+impl AppError {
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            Self::Validation(_) | Self::ConfirmationDeclined(_) => EXIT_VALIDATION_OR_ABORT,
+            Self::AuthRequired(_) | Self::AuthRejected { .. } => EXIT_AUTH_FAILURE,
+            Self::Api { .. } | Self::RouteMismatch { .. } => EXIT_API_ERROR,
+            Self::NotSentRetryable(_) => EXIT_NOT_SENT_RETRYABLE,
+            Self::OutcomeUnknownDoNotRetry(_) => EXIT_OUTCOME_UNKNOWN,
+            Self::Config(_) | Self::Io(_) => EXIT_IO_OR_CONFIG,
+        }
+    }
+
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Validation(_) => "VALIDATION_ERROR",
+            Self::ConfirmationDeclined(_) => "CONFIRMATION_REQUIRED",
+            Self::AuthRequired(_) => "AUTH_REQUIRED",
+            Self::AuthRejected { .. } => "AUTH_REJECTED",
+            Self::Api { .. } => "API_ERROR",
+            Self::RouteMismatch { .. } => "ROUTE_MISMATCH",
+            Self::NotSentRetryable(_) => "NOT_SENT_RETRYABLE",
+            Self::OutcomeUnknownDoNotRetry(_) => "OUTCOME_UNKNOWN_DO_NOT_RETRY",
+            Self::Config(_) => "CONFIG_ERROR",
+            Self::Io(_) => "IO_ERROR",
+        }
+    }
+
+    pub fn to_error_json(&self) -> serde_json::Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("ok".to_string(), serde_json::Value::Bool(false));
+        obj.insert(
+            "code".to_string(),
+            serde_json::Value::String(self.code().to_string()),
+        );
+        obj.insert(
+            "exit_code".to_string(),
+            serde_json::Value::Number(self.exit_code().into()),
+        );
+        obj.insert(
+            "message".to_string(),
+            serde_json::Value::String(self.to_string()),
+        );
+        obj.insert(
+            "retryable".to_string(),
+            serde_json::Value::Bool(matches!(self, Self::NotSentRetryable(_))),
+        );
+        obj.insert(
+            "outcome_unknown".to_string(),
+            serde_json::Value::Bool(matches!(self, Self::OutcomeUnknownDoNotRetry(_))),
+        );
+        match self {
+            Self::AuthRejected { status, .. } | Self::RouteMismatch { status, .. } => {
+                obj.insert(
+                    "status".to_string(),
+                    serde_json::Value::Number((*status).into()),
+                );
+            }
+            Self::Api { status, body, .. } => {
+                obj.insert(
+                    "status".to_string(),
+                    serde_json::Value::Number((*status).into()),
+                );
+                if let Some(b) = body {
+                    obj.insert("response".to_string(), b.clone());
+                }
+            }
+            _ => {}
+        }
+        serde_json::Value::Object(obj)
+    }
+}
+
+impl fmt::Display for AppError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Validation(m) => write!(f, "{m}"),
+            Self::ConfirmationDeclined(m) => write!(f, "{m}"),
+            Self::AuthRequired(m) => write!(f, "{m}"),
+            Self::AuthRejected { status, message } => {
+                write!(f, "認証エラー (HTTP {status}): {message}")
+            }
+            Self::Api {
+                status, message, ..
+            } => write!(f, "API エラー (HTTP {status}): {message}"),
+            Self::RouteMismatch { status, message } => {
+                write!(f, "ルート/形式不一致 (HTTP {status}): {message}")
+            }
+            Self::NotSentRetryable(m) => write!(f, "未送信（再試行可能）: {m}"),
+            Self::OutcomeUnknownDoNotRetry(m) => {
+                write!(f, "結果不明（二重送信防止のため自動再試行しません）: {m}")
+            }
+            Self::Config(m) => write!(f, "設定エラー: {m}"),
+            Self::Io(m) => write!(f, "I/O エラー: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for AppError {}
+
+pub type AppResult<T> = Result<T, AppError>;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BetPlaceRequest {
+    pub question_id: String,
+    pub option_index: u32,
+    pub stake: u64,
+    pub key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BetUpdateRequest {
+    pub option_index: u32,
+    pub stake: u64,
+    pub key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaimRequest {
+    pub position_id: String,
+    pub receive_as: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaimAllRequest {
+    pub receive_as: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedeemRequest {
+    pub gift_item_id: String,
+    pub key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReferralRedeemRequest {
+    pub code: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProfileUpdateRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gender: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub age: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occupation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interests: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneStartRequest {
+    pub phone_number: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneCheckRequest {
+    pub phone_number: String,
+    pub code: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum MarkNotificationsReadRequest {
+    All { all: bool },
+    Ids { ids: Vec<String> },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetPushEnabledRequest {
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendOtpRequest {
+    pub email: String,
+    #[serde(rename = "type")]
+    pub otp_type: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifyOtpRequest {
+    pub email: String,
+    pub otp: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateUserNameRequest {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestEmailChangeRequest {
+    pub new_email: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfirmEmailChangeRequest {
+    pub new_email: String,
+    pub otp: String,
+}
+
+pub fn new_idempotency_key() -> String {
+    Uuid::new_v4().to_string()
+}
+
+pub fn validate_uuid(label: &str, value: &str) -> AppResult<String> {
+    let trimmed = value.trim();
+    Uuid::parse_str(trimmed)
+        .map(|u| u.to_string())
+        .map_err(|_| AppError::Validation(format!("{label} は UUID 形式で指定してください: {trimmed}")))
+}
+
+pub fn validate_email(value: &str) -> AppResult<String> {
+    let trimmed = value.trim();
+    let mut parts = trimmed.split('@');
+    let local = parts.next().unwrap_or("");
+    let domain = parts.next().unwrap_or("");
+    let extra = parts.next();
+    if local.is_empty()
+        || domain.is_empty()
+        || extra.is_some()
+        || !domain.contains('.')
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return Err(AppError::Validation(
+            "メールアドレスの形式で入力してください".to_string(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn default_name_from_email(email: &str) -> String {
+    let local = email.split('@').next().unwrap_or("").trim();
+    if local.is_empty() {
+        "user".to_string()
+    } else {
+        local.chars().take(30).collect()
+    }
+}
+
+pub fn validate_display_name(value: &str) -> AppResult<String> {
+    let trimmed = value.trim();
+    let count = trimmed.chars().count();
+    if count == 0 {
+        return Err(AppError::Validation("表示名を入力してください".to_string()));
+    }
+    if count > 30 {
+        return Err(AppError::Validation(
+            "表示名は 30 文字以内で入力してください".to_string(),
+        ));
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err(AppError::Validation(
+            "表示名に使用できない制御文字が含まれています".to_string(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn validate_question_status(value: &str) -> AppResult<String> {
+    if QUESTION_STATUSES.contains(&value) {
+        Ok(value.to_string())
+    } else {
+        Err(AppError::Validation(format!(
+            "status は {} のいずれかを指定してください",
+            QUESTION_STATUSES.join(" / ")
+        )))
+    }
+}
+
+pub fn validate_question_category(value: &str) -> AppResult<String> {
+    if QUESTION_CATEGORIES.contains(&value) {
+        Ok(value.to_string())
+    } else {
+        Err(AppError::Validation(format!(
+            "category は {} のいずれかを指定してください",
+            QUESTION_CATEGORIES.join(" / ")
+        )))
+    }
+}
+
+pub fn validate_currency(value: &str) -> AppResult<String> {
+    if CURRENCIES.contains(&value) {
+        Ok(value.to_string())
+    } else {
+        Err(AppError::Validation(
+            "receive-as は coin または point を指定してください".to_string(),
+        ))
+    }
+}
+
+pub fn validate_stake(stake: u64) -> AppResult<u64> {
+    if stake == 0 {
+        return Err(AppError::Validation(
+            "stake は 1 以上の整数で指定してください".to_string(),
+        ));
+    }
+    Ok(stake)
+}
+
+pub fn validate_gift_item_id(value: &str) -> AppResult<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::Validation(
+            "gift-id を指定してください".to_string(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn validate_referral_code(value: &str) -> AppResult<String> {
+    let normalized = value.trim().to_ascii_uppercase();
+    if normalized.is_empty() || !normalized.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) {
+        return Err(AppError::Validation(
+            "紹介コードは英数字で指定してください".to_string(),
+        ));
+    }
+    Ok(normalized)
+}
+
+fn to_half_width_digits(input: &str) -> String {
+    input
+        .chars()
+        .map(|c| {
+            if ('０'..='９').contains(&c) {
+                char::from_u32((c as u32) - ('０' as u32) + ('0' as u32)).unwrap_or(c)
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+pub fn normalize_japan_mobile_phone(input: &str) -> AppResult<String> {
+    let half = to_half_width_digits(input);
+    let cleaned: String = half
+        .chars()
+        .filter(|c| {
+            !c.is_whitespace()
+                && !matches!(
+                    c,
+                    '-' | '－' | 'ー' | '‐' | '\u{2011}' | '‒' | '–' | '—' | '―' | '−'
+                )
+        })
+        .collect();
+    if cleaned.len() != 11 || !cleaned.chars().all(|c| c.is_ascii_digit()) {
+        return Err(AppError::Validation(
+            "携帯電話番号は 11 桁の数字（070/080/090）で指定してください".to_string(),
+        ));
+    }
+    if !(cleaned.starts_with("070") || cleaned.starts_with("080") || cleaned.starts_with("090")) {
+        return Err(AppError::Validation(
+            "携帯電話番号は 070 / 080 / 090 から始まる番号を指定してください".to_string(),
+        ));
+    }
+    Ok(cleaned)
+}
+
+pub fn normalize_six_digit_code(label: &str, input: &str) -> AppResult<String> {
+    let half = to_half_width_digits(input);
+    let cleaned: String = half.chars().filter(|c| !c.is_whitespace()).collect();
+    if cleaned.len() != 6 || !cleaned.chars().all(|c| c.is_ascii_digit()) {
+        return Err(AppError::Validation(format!(
+            "{label} は 6 桁の数字で指定してください"
+        )));
+    }
+    Ok(cleaned)
+}
+
+pub fn validate_profile_update(req: &ProfileUpdateRequest) -> AppResult<()> {
+    if req.gender.is_none()
+        && req.age.is_none()
+        && req.occupation.is_none()
+        && req.interests.is_none()
+    {
+        return Err(AppError::Validation(
+            "gender / age / occupation / interests のいずれかを 1 つ以上指定してください"
+                .to_string(),
+        ));
+    }
+    if let Some(g) = &req.gender {
+        if !GENDERS.contains(&g.as_str()) {
+            return Err(AppError::Validation(format!(
+                "gender は {} のいずれかを指定してください",
+                GENDERS.join(" / ")
+            )));
+        }
+    }
+    if let Some(age) = req.age {
+        if !(10..=99).contains(&age) {
+            return Err(AppError::Validation(
+                "age は 10 以上 99 以下の整数で指定してください".to_string(),
+            ));
+        }
+    }
+    if let Some(occ) = &req.occupation {
+        if !OCCUPATIONS.contains(&occ.as_str()) {
+            return Err(AppError::Validation(format!(
+                "occupation は {} のいずれかを指定してください",
+                OCCUPATIONS.join(" / ")
+            )));
+        }
+    }
+    if let Some(list) = &req.interests {
+        if list.is_empty() || list.len() > INTERESTS.len() {
+            return Err(AppError::Validation(format!(
+                "interests は 1〜{} 個で指定してください",
+                INTERESTS.len()
+            )));
+        }
+        let mut seen = HashSet::new();
+        for item in list {
+            if !INTERESTS.contains(&item.as_str()) {
+                return Err(AppError::Validation(format!(
+                    "interests の値 '{item}' が不正です（候補: {}）",
+                    INTERESTS.join(", ")
+                )));
+            }
+            if !seen.insert(item.as_str()) {
+                return Err(AppError::Validation(
+                    "interests に重複があります".to_string(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_notification_limit(limit: u32) -> AppResult<u32> {
+    if !(1..=100).contains(&limit) {
+        return Err(AppError::Validation(
+            "limit は 1〜100 の整数で指定してください".to_string(),
+        ));
+    }
+    Ok(limit)
+}
+
+pub fn validate_notification_ids(ids: &[String]) -> AppResult<Vec<String>> {
+    if ids.is_empty() || ids.len() > 100 {
+        return Err(AppError::Validation(
+            "通知 ID は 1〜100 件で指定してください".to_string(),
+        ));
+    }
+    ids.iter().map(|id| validate_uuid("notification_id", id)).collect()
+}
+
+pub fn encode_uri_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.as_bytes() {
+        let is_unreserved = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~');
+        if is_unreserved {
+            out.push(*b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+pub fn build_questions_path(
+    status: &str,
+    category: Option<&str>,
+    cursor: Option<&str>,
+) -> AppResult<String> {
+    let status = validate_question_status(status)?;
+    let mut params = vec![format!("status={}", encode_uri_component(&status))];
+    if let Some(cat) = category {
+        if cat != "all" {
+            let cat = validate_question_category(cat)?;
+            params.push(format!("category={}", encode_uri_component(&cat)));
+        }
+    }
+    if let Some(cur) = cursor {
+        let trimmed = cur.trim();
+        if !trimmed.is_empty() {
+            params.push(format!("cursor={}", encode_uri_component(trimmed)));
+        }
+    }
+    Ok(format!("/api/questions?{}", params.join("&")))
+}
+
+/// Parse a raw Cookie header string (e.g. `Cookie: a=1; b=2` or `a=1; b=2`) into a map.
+pub fn parse_cookie_header_input(raw: &str) -> AppResult<BTreeMap<String, String>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::Validation(
+            "Cookie 文字列が空です".to_string(),
+        ));
+    }
+    if trimmed.contains('\r') || trimmed.contains('\n') {
+        return Err(AppError::Validation(
+            "Cookie 文字列に改行を含めることはできません".to_string(),
+        ));
+    }
+    let body = trimmed
+        .strip_prefix("Cookie:")
+        .or_else(|| trimmed.strip_prefix("cookie:"))
+        .unwrap_or(trimmed)
+        .trim();
+
+    let mut map = BTreeMap::new();
+    for pair in body.split(';') {
+        let item = pair.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let Some((name, val)) = item.split_once('=') else {
+            return Err(AppError::Validation(
+                "Cookie は `name=value`（複数の場合は `; ` 区切り）の形式で指定してください"
+                    .to_string(),
+            ));
+        };
+        let k = name.trim();
+        let v = val.trim();
+        if k.is_empty() || k.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err(AppError::Validation("Cookie 名が不正です".to_string()));
+        }
+        if v.chars().any(|c| c.is_control()) {
+            return Err(AppError::Validation("Cookie 値に制御文字が含まれています".to_string()));
+        }
+        map.insert(k.to_string(), v.to_string());
+    }
+    if map.is_empty() {
+        return Err(AppError::Validation(
+            "有効な Cookie ペアが見つかりませんでした".to_string(),
+        ));
+    }
+    Ok(map)
+}
+
+/// Apply one `Set-Cookie` header value into an existing cookie map.
+/// Deletes the cookie when `Max-Age=0` or value is empty.
+pub fn apply_set_cookie(jar: &mut BTreeMap<String, String>, set_cookie: &str) -> bool {
+    let mut parts = set_cookie.split(';');
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    let Some((raw_name, raw_val)) = first.split_once('=') else {
+        return false;
+    };
+    let name = raw_name.trim();
+    let value = raw_val.trim();
+    if name.is_empty() {
+        return false;
+    }
+
+    let mut expired = value.is_empty();
+    for attr in parts {
+        let attr = attr.trim();
+        if let Some((ak, av)) = attr.split_once('=') {
+            if ak.trim().eq_ignore_ascii_case("max-age") {
+                if let Ok(n) = av.trim().parse::<i64>() {
+                    if n <= 0 {
+                        expired = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if expired {
+        jar.remove(name);
+    } else {
+        jar.insert(name.to_string(), value.to_string());
+    }
+    true
+}
+
+pub fn format_cookie_header(jar: &BTreeMap<String, String>) -> Option<String> {
+    if jar.is_empty() {
+        return None;
+    }
+    let joined = jar
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    Some(joined)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phone_normalization_handles_fullwidth_and_hyphens() {
+        assert_eq!(
+            normalize_japan_mobile_phone("０９０－１２３４－５６７８").unwrap(),
+            "09012345678"
+        );
+        assert!(normalize_japan_mobile_phone("03-1234-5678").is_err());
+        assert!(normalize_japan_mobile_phone("0901234567").is_err());
+    }
+
+    #[test]
+    fn profile_update_validation_enforces_at_least_one_field() {
+        let empty = ProfileUpdateRequest::default();
+        assert!(validate_profile_update(&empty).is_err());
+
+        let valid = ProfileUpdateRequest {
+            age: Some(25),
+            interests: Some(vec!["sports".to_string(), "anime_game".to_string()]),
+            ..Default::default()
+        };
+        assert!(validate_profile_update(&valid).is_ok());
+
+        let dup = ProfileUpdateRequest {
+            interests: Some(vec!["sports".to_string(), "sports".to_string()]),
+            ..Default::default()
+        };
+        assert!(validate_profile_update(&dup).is_err());
+    }
+
+    #[test]
+    fn cookie_parse_and_set_cookie_merge() {
+        let mut jar = parse_cookie_header_input("Cookie: a=1; b=2").unwrap();
+        assert_eq!(jar.get("a").map(String::as_str), Some("1"));
+        assert_eq!(jar.get("b").map(String::as_str), Some("2"));
+
+        assert!(apply_set_cookie(&mut jar, "c=3; Path=/; HttpOnly; Secure"));
+        assert!(apply_set_cookie(&mut jar, "a=; Max-Age=0; Path=/"));
+        assert!(!jar.contains_key("a"));
+        assert_eq!(
+            format_cookie_header(&jar).as_deref(),
+            Some("b=2; c=3")
+        );
+    }
+
+    #[test]
+    fn cookie_rejects_crlf() {
+        assert!(parse_cookie_header_input("a=1\r\nX-Injected: 1").is_err());
+    }
+
+    #[test]
+    fn questions_path_omits_all_category() {
+        let p = build_questions_path("open", Some("all"), None).unwrap();
+        assert_eq!(p, "/api/questions?status=open");
+        let p2 = build_questions_path("settled", Some("soccer"), Some("abc+1")).unwrap();
+        assert_eq!(p2, "/api/questions?status=settled&category=soccer&cursor=abc%2B1");
+    }
+}

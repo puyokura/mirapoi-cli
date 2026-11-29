@@ -1,0 +1,32 @@
+# ビルド成果物
+/target/
+
+# 解析スクラッチ・展開物（コミット禁止）
+/analysis/
+/decode/
+/work/
+/tmp/
+
+# 検体（APK・分割 APK・バンドル）
+*.apk
+*.apkm
+*.apks
+*.xapk
+
+# 実行時状態（資格情報を含む）
+state.json
+*.state.json
+*session*.json
+*.audit.jsonl
+
+# ホスト固有のエージェント設定・外部ツール
+.dsh/
+.agents/
+AGENTS.md
+rea/
+
+# OS / エディタ
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
