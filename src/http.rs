@@ -95,6 +95,15 @@ impl HttpTransport {
             req = req.set(EXPO_ORIGIN_HEADER, &self.expo_origin);
         }
 
+        // お題系 API はネイティブ要求に対して版数ヘッダを要求する。
+        // 付与対象を path で限定し、他エンドポイントの挙動を変えない。
+        if crate::wire::is_question_route(path) {
+            req = req.set(
+                crate::wire::QUESTION_API_VERSION_HEADER,
+                crate::wire::QUESTION_API_VERSION,
+            );
+        }
+
         if let Some(jar) = cookies {
             if let Some(cookie_hdr) = format_cookie_header(jar) {
                 req = req.set("Cookie", &cookie_hdr);
@@ -202,6 +211,40 @@ impl HttpTransport {
             return Err(AppError::AuthRejected {
                 status: resp.status,
                 message: msg,
+            });
+        }
+
+        if resp.status == 426 {
+            let msg = extract_message(&resp)
+                .unwrap_or_else(|| "サーバーがクライアント仕様の更新を要求しています".to_string());
+            let mut hints = vec![
+                format!(
+                    "対象エンドポイント: {} {}",
+                    method.as_str(),
+                    path
+                ),
+                "サーバー応答全文は response フィールドに含まれます".to_string(),
+            ];
+            if crate::wire::is_question_route(path) {
+                hints.push(format!(
+                    "お題系 API は {}: {} を要求します（CLI は送信済み。このメッセージが出る場合はサーバー側の版数期待値が更新されています）",
+                    crate::wire::QUESTION_API_VERSION_HEADER,
+                    crate::wire::QUESTION_API_VERSION
+                ));
+                hints.push(
+                    "お題一覧だけが 426 で他が 200 の場合、認証ではなく版数ゲートです".to_string(),
+                );
+            }
+            hints.push(
+                "アプリ本体を最新版に更新するか、同梱のアプリ内ブラウザから開き直してください"
+                    .to_string(),
+            );
+            return Err(AppError::UpgradeRequired {
+                status: resp.status,
+                message: msg,
+                endpoint: format!("{} {}", method.as_str(), path),
+                body: resp.json,
+                hints,
             });
         }
 

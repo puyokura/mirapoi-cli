@@ -34,11 +34,22 @@ struct MockServer {
     stop: Arc<AtomicBool>,
     delay_config_ms: Arc<AtomicUsize>,
     drop_after_post_bets: Arc<AtomicBool>,
+    /// true にすると、お題系は版数ヘッダが常に不正として 426 を返す。
+    strict_question_version: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<()>>,
 }
 
 impl MockServer {
     fn start() -> Self {
+        Self::start_inner(false)
+    }
+
+    /// お題系の版数ヘッダを常に不正扱いにして 426 を返すサーバー。
+    fn start_strict_question_version() -> Self {
+        Self::start_inner(true)
+    }
+
+    fn start_inner(strict_question_version: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
         listener.set_nonblocking(true).expect("set nonblocking");
         let addr = listener.local_addr().unwrap();
@@ -46,11 +57,13 @@ impl MockServer {
         let stop = Arc::new(AtomicBool::new(false));
         let delay_config_ms = Arc::new(AtomicUsize::new(0));
         let drop_after_post_bets = Arc::new(AtomicBool::new(false));
+        let strict = Arc::new(AtomicBool::new(strict_question_version));
 
         let rec_c = Arc::clone(&records);
         let stop_c = Arc::clone(&stop);
         let delay_c = Arc::clone(&delay_config_ms);
         let drop_c = Arc::clone(&drop_after_post_bets);
+        let strict_c = Arc::clone(&strict);
 
         let handle = thread::spawn(move || {
             while !stop_c.load(Ordering::Relaxed) {
@@ -59,7 +72,8 @@ impl MockServer {
                         let rec = Arc::clone(&rec_c);
                         let del = Arc::clone(&delay_c);
                         let drp = Arc::clone(&drop_c);
-                        thread::spawn(move || handle_conn(stream, rec, del, drp));
+                        let st = Arc::clone(&strict_c);
+                        thread::spawn(move || handle_conn(stream, rec, del, drp, st));
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5));
@@ -75,6 +89,7 @@ impl MockServer {
             stop,
             delay_config_ms,
             drop_after_post_bets,
+            strict_question_version: strict,
             handle: Some(handle),
         }
     }
@@ -87,6 +102,9 @@ impl MockServer {
 
 impl Drop for MockServer {
     fn drop(&mut self) {
+        // 厳格モードのフラグも所有し続けることを明示（未読フィールド警告を避ける）
+        self.strict_question_version
+            .store(true, Ordering::Relaxed);
         self.stop.store(true, Ordering::Relaxed);
         if let Some(h) = self.handle.take() {
             let _ = h.join();
@@ -99,6 +117,7 @@ fn handle_conn(
     records: Arc<Mutex<Vec<RecordedReq>>>,
     delay_config_ms: Arc<AtomicUsize>,
     drop_after_post_bets: Arc<AtomicBool>,
+    strict_question_version: Arc<AtomicBool>,
 ) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -276,35 +295,65 @@ fn handle_conn(
                 )
             }
         }
-        ("GET", p) if p.starts_with("/api/questions?") => (
-            "200 OK",
-            vec![],
-            json!({
-                "items": [{
-                    "id": SAMPLE_UUID_1,
-                    "title": "非常に長い日本語のお題タイトルでも省略されず完全表示されることを検証する",
-                    "category": "soccer",
-                    "status": "open",
-                    "closesAt": "2026-11-28T19:00:00.000Z",
-                    "participants": 42
-                }],
-                "nextCursor": "cursor-next-1",
-                "serverNow": "2026-11-27T15:00:00.000Z",
-                "myOptionIndexes": {}
-            })
-            .to_string(),
-        ),
-        ("GET", p) if p == format!("/api/questions/{SAMPLE_UUID_1}") => (
-            "200 OK",
-            vec![],
-            json!({
-                "question": { "id": SAMPLE_UUID_1, "title": "テストお題" },
-                "myPosition": null,
-                "rakeBps": 0,
-                "ptClaimRateBps": 1000
-            })
-            .to_string(),
-        ),
+        ("GET", p) if p.starts_with("/api/questions?") => {
+            // サーバーはネイティブ要求に対して版数ヘッダを要求する。
+            // strict モードでは常に 426 を返し、CLI の診断出力を検証する。
+            let has_qv = headers
+                .get("x-question-api-version")
+                .map(|v| v == "2")
+                .unwrap_or(false);
+            if strict_question_version.load(Ordering::Relaxed) || !has_qv {
+                (
+                    "426 Upgrade Required",
+                    vec![],
+                    json!({"message": "アプリを終了して、開き直してください。"}).to_string(),
+                )
+            } else {
+                (
+                    "200 OK",
+                    vec![],
+                    json!({
+                        "items": [{
+                            "id": SAMPLE_UUID_1,
+                            "title": "非常に長い日本語のお題タイトルでも省略されず完全表示されることを検証する",
+                            "category": "soccer",
+                            "status": "open",
+                            "closesAt": "2026-11-28T19:00:00.000Z",
+                            "participants": 42
+                        }],
+                        "nextCursor": "cursor-next-1",
+                        "serverNow": "2026-11-27T15:00:00.000Z",
+                        "myOptionIndexes": {}
+                    })
+                    .to_string(),
+                )
+            }
+        }
+        ("GET", p) if p == format!("/api/questions/{SAMPLE_UUID_1}") => {
+            let has_qv = headers
+                .get("x-question-api-version")
+                .map(|v| v == "2")
+                .unwrap_or(false);
+            if strict_question_version.load(Ordering::Relaxed) || !has_qv {
+                (
+                    "426 Upgrade Required",
+                    vec![],
+                    json!({"message": "アプリを終了して、開き直してください。"}).to_string(),
+                )
+            } else {
+                (
+                    "200 OK",
+                    vec![],
+                    json!({
+                        "question": { "id": SAMPLE_UUID_1, "title": "テストお題" },
+                        "myPosition": null,
+                        "rakeBps": 0,
+                        "ptClaimRateBps": 1000
+                    })
+                    .to_string(),
+                )
+            }
+        }
         ("GET", "/api/gifts") => (
             "200 OK",
             vec![],
@@ -878,4 +927,101 @@ fn mcp_initialize_list_confirm_gate_and_nonblocking_ping() {
     drop(stdin);
     let status = child.wait().unwrap();
     assert_eq!(status.code(), Some(0));
+}
+
+// ---- Issue #1: questions が 426 で落ちる回帰 ----
+
+#[test]
+fn questions_sends_version_header_and_only_on_question_routes() {
+    let srv = MockServer::start();
+    let tmp = TempDir::new().unwrap();
+
+    // 1) お題系には版数ヘッダが付く
+    let out_q = run_cli(&tmp, &srv.base_url, &["questions", "--status", "open"], None);
+    assert_eq!(out_q.status.code(), Some(0));
+    let recs = srv.take_records();
+    assert_eq!(recs.len(), 1);
+    assert_eq!(
+        recs[0].headers.get("x-question-api-version").map(String::as_str),
+        Some("2"),
+        "questions には x-question-api-version: 2 が必須"
+    );
+
+    // 2) お題詳細でも付く
+    let out_d = run_cli(&tmp, &srv.base_url, &["question", SAMPLE_UUID_1], None);
+    assert_eq!(out_d.status.code(), Some(0));
+    let recs = srv.take_records();
+    assert_eq!(
+        recs[0].headers.get("x-question-api-version").map(String::as_str),
+        Some("2")
+    );
+
+    // 3) 他のエンドポイントには付かない（副作用が無いことの確認）
+    for sub in [
+        &["me"][..],
+        &["config"][..],
+        &["gifts"][..],
+        &["how-to-play"][..],
+    ] {
+        let out = run_cli(&tmp, &srv.base_url, sub, None);
+        assert_eq!(out.status.code(), Some(0), "failed: {:?}", sub);
+    }
+    let recs = srv.take_records();
+    assert_eq!(recs.len(), 4);
+    for r in &recs {
+        assert!(
+            !r.headers.contains_key("x-question-api-version"),
+            "お題以外へ版数ヘッダを送ってはいけない: {} {}",
+            r.method,
+            r.path
+        );
+    }
+}
+
+#[test]
+fn upgrade_required_error_reports_endpoint_body_and_hints() {
+    // サーバーが 426 を返す状態を作り、CLI が診断情報を出すことを確認する。
+    // 版数ヘッダを意図的に壊した応答を返す専用サーバーを立てる。
+    let srv = MockServer::start_strict_question_version();
+    let tmp = TempDir::new().unwrap();
+
+    let out = run_cli(&tmp, &srv.base_url, &["questions", "--status", "open"], None);
+    assert_eq!(out.status.code(), Some(4), "426 は API エラー扱いの exit 4");
+
+    let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["code"], "CLIENT_UPGRADE_REQUIRED");
+    assert_eq!(err["status"], 426);
+    assert_eq!(err["retryable"], false);
+    assert_eq!(err["outcome_unknown"], false);
+
+    let endpoint = err["endpoint"].as_str().expect("endpoint が必要");
+    assert!(
+        endpoint.contains("/api/questions"),
+        "endpoint に対象パスが入る: {endpoint}"
+    );
+
+    assert_eq!(
+        err["response"]["message"],
+        "アプリを終了して、開き直してください。",
+        "応答全文が response に入る"
+    );
+
+    let hints = err["hints"].as_array().expect("hints 配列が必要");
+    let joined = hints
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        joined.contains("x-question-api-version"),
+        "必要手続きのヒントに版数ヘッダ名が入る: {joined}"
+    );
+    assert!(
+        joined.contains("版数ゲート"),
+        "認証ではなく版数ゲートだと分かる説明が入る"
+    );
+
+    // 人間向けの stderr 表示にも対象とヒントが出る（main の Display 経由）
+    let stderr_text = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr_text.contains("クライアント更新要求"), "stderr の見出し: {stderr_text}");
 }

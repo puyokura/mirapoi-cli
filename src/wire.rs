@@ -10,6 +10,18 @@ pub const DEFAULT_APP_PLATFORM: &str = "android";
 pub const EXPO_ORIGIN_HEADER: &str = "expo-origin";
 pub const DEFAULT_EXPO_ORIGIN: &str = "mirapoi://";
 
+/// お題系 API の版数ゲート。
+/// サーバーは `x-app-platform` が付いた要求に対して
+/// `x-question-api-version` が 2 のときだけ `/api/questions*` を通す。
+/// 1 や 3 以上、未指定は 426（アプリを終了して、開き直してください。）を返す。
+pub const QUESTION_API_VERSION_HEADER: &str = "x-question-api-version";
+pub const QUESTION_API_VERSION: &str = "2";
+
+/// お題系エンドポイントかどうか。版数ヘッダを付ける対象を限定する。
+pub fn is_question_route(path: &str) -> bool {
+    path.starts_with("/api/questions")
+}
+
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_IO_OR_CONFIG: i32 = 1;
 pub const EXIT_VALIDATION_OR_ABORT: i32 = 2;
@@ -70,6 +82,14 @@ pub enum AppError {
         status: u16,
         message: String,
     },
+    /// 426 Upgrade Required。サーバーがクライアント仕様の更新を要求している。
+    UpgradeRequired {
+        status: u16,
+        message: String,
+        endpoint: String,
+        body: Option<serde_json::Value>,
+        hints: Vec<String>,
+    },
     NotSentRetryable(String),
     OutcomeUnknownDoNotRetry(String),
     Config(String),
@@ -81,7 +101,9 @@ impl AppError {
         match self {
             Self::Validation(_) | Self::ConfirmationDeclined(_) => EXIT_VALIDATION_OR_ABORT,
             Self::AuthRequired(_) | Self::AuthRejected { .. } => EXIT_AUTH_FAILURE,
-            Self::Api { .. } | Self::RouteMismatch { .. } => EXIT_API_ERROR,
+            Self::Api { .. } | Self::RouteMismatch { .. } | Self::UpgradeRequired { .. } => {
+                EXIT_API_ERROR
+            }
             Self::NotSentRetryable(_) => EXIT_NOT_SENT_RETRYABLE,
             Self::OutcomeUnknownDoNotRetry(_) => EXIT_OUTCOME_UNKNOWN,
             Self::Config(_) | Self::Io(_) => EXIT_IO_OR_CONFIG,
@@ -96,6 +118,7 @@ impl AppError {
             Self::AuthRejected { .. } => "AUTH_REJECTED",
             Self::Api { .. } => "API_ERROR",
             Self::RouteMismatch { .. } => "ROUTE_MISMATCH",
+            Self::UpgradeRequired { .. } => "CLIENT_UPGRADE_REQUIRED",
             Self::NotSentRetryable(_) => "NOT_SENT_RETRYABLE",
             Self::OutcomeUnknownDoNotRetry(_) => "OUTCOME_UNKNOWN_DO_NOT_RETRY",
             Self::Config(_) => "CONFIG_ERROR",
@@ -133,6 +156,34 @@ impl AppError {
                     serde_json::Value::Number((*status).into()),
                 );
             }
+            Self::UpgradeRequired {
+                status,
+                endpoint,
+                body,
+                hints,
+                ..
+            } => {
+                obj.insert(
+                    "status".to_string(),
+                    serde_json::Value::Number((*status).into()),
+                );
+                obj.insert(
+                    "endpoint".to_string(),
+                    serde_json::Value::String(endpoint.clone()),
+                );
+                obj.insert(
+                    "hints".to_string(),
+                    serde_json::Value::Array(
+                        hints
+                            .iter()
+                            .map(|h| serde_json::Value::String(h.clone()))
+                            .collect(),
+                    ),
+                );
+                if let Some(b) = body {
+                    obj.insert("response".to_string(), b.clone());
+                }
+            }
             Self::Api { status, body, .. } => {
                 obj.insert(
                     "status".to_string(),
@@ -162,6 +213,22 @@ impl fmt::Display for AppError {
             } => write!(f, "API エラー (HTTP {status}): {message}"),
             Self::RouteMismatch { status, message } => {
                 write!(f, "ルート/形式不一致 (HTTP {status}): {message}")
+            }
+            Self::UpgradeRequired {
+                status,
+                message,
+                endpoint,
+                hints,
+                ..
+            } => {
+                write!(
+                    f,
+                    "クライアント更新要求 (HTTP {status}): {message} / 対象: {endpoint}"
+                )?;
+                for h in hints {
+                    write!(f, "\n  - {h}")?;
+                }
+                Ok(())
             }
             Self::NotSentRetryable(m) => write!(f, "未送信（再試行可能）: {m}"),
             Self::OutcomeUnknownDoNotRetry(m) => {
