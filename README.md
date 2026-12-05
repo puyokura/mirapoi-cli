@@ -104,7 +104,7 @@ mirapoi redemptions-cap
 mirapoi redemption-code <REDEMPTION_ID>
 mirapoi referral status
 mirapoi notifications --limit 20 --table
-mirapoi onboarding status
+mirapoi onboarding status   # 現行サーバーは JSON 未提供のため JSON_ROUTE_UNAVAILABLE を返す
 mirapoi offerwall --provider default   # または skyflag（遷移URL取得のみ）
 ```
 
@@ -129,7 +129,6 @@ mirapoi redeem --gift-id digital-gift-300 --dry-run
 mirapoi referral redeem --code <CODE> --dry-run
 mirapoi profile update --gender male --age 25 --interests sports,anime_game --dry-run
 mirapoi profile update-name --name 表示名 --dry-run
-mirapoi onboarding complete --dry-run
 mirapoi phone start --phone 09012345678 --dry-run
 mirapoi phone check --phone 09012345678 --code 123456 --dry-run
 mirapoi notifications-read --all --dry-run
@@ -190,6 +189,25 @@ MCP クライアント設定例:
 
 お題系だけが 426 で、`me` や `predictions` が 200 の場合は、認証ではなく版数ゲートです。`CLIENT_UPGRADE_REQUIRED` の `endpoint`・`response`・`hints` でその切り分けができます。
 
+## サーバーに JSON 経路が無いとき（HTTP 406）
+
+406 の `Only HTML requests are supported here` は、そのパスが JSON API として提供されていないことを意味します。認証切れではありません。CLI はこれを `JSON_ROUTE_UNAVAILABLE` として返します。
+
+```json
+{
+  "code": "JSON_ROUTE_UNAVAILABLE",
+  "status": 406,
+  "exit_code": 4,
+  "endpoint": "GET /api/onboarding/first-bet",
+  "response": { "error": "Only HTML requests are supported here" },
+  "hints": [
+    "このパスは現在 JSON API として提供されていません（認証切れではありません）"
+  ]
+}
+```
+
+オンボーディングは現行サーバーに JSON 経路が無いため、`onboarding status` はこの分類で止まります。`onboarding complete` は存在しない経路へ送信せず、同じ分類で失敗します。`--dry-run` でも成功としては返しません。オンボーディングの完了はアプリ本体の画面から行ってください。
+
 ## ヘッドレス非対応・非実装の機能
 
 - **動画リワード広告・ログインボーナス倍増動画**: 広告ネットワーク側のサーバー検証コールバックのみで付与され、クライアントから直接叩ける付与 API が存在しないため非対応です。
@@ -205,4 +223,5 @@ MCP クライアント設定例:
 - `cargo clippy --all-targets -- -D warnings`: 警告 0 件
 - リリースバイナリ（`target/release/mirapoi.exe`）を隔離した一時 `--config` / `--state` で実行し、`doctor`・公開読み取り・`--table`・未認証境界（exit 3）・未知フラグ拒否（exit 2）・`--dry-run`・MCP stdio（`initialize` / `tools/list` / `ping` / `tools/call` / `confirm` ガード / `dry_run`）の動作を確認済み
 - 実サーバーで `questions`（`open` / `settled` / カテゴリ指定 / 詳細 / `--table` / MCP `questions_list`）が継続取得できることを実測済み
+- 実サーバーで読み取り系 15 コマンドがすべて成功することを実測済み。`onboarding status` は `JSON_ROUTE_UNAVAILABLE` で 406 を返し、`onboarding complete` は送信せずに同じ分類で止まることを確認済み
 - 実アカウントでの書き込み操作は未実行（モックサーバー結合テストで全書き込みエンドポイント・冪等キー・送信 JSON 形状・リトライ禁止・終了コード分離を検証済み）

@@ -377,7 +377,6 @@ fn handle_conn(
         | ("GET", "/api/referral")
         | ("GET", "/api/notifications")
         | ("GET", "/api/notifications?limit=20")
-        | ("GET", "/api/onboarding/first-bet")
         | ("GET", "/api/offerwall/link")
         | ("GET", "/api/offerwall/skyflag/link") => {
             if authed {
@@ -393,6 +392,16 @@ fn handle_conn(
                     json!({"message": "ログインが必要です"}).to_string(),
                 )
             }
+        }
+        // 実サーバーでは /api/onboarding* が JSON を提供せず、存在しないパスと同じ 406 を返す
+        ("GET", p) | ("POST", p)
+            if p.starts_with("/api/onboarding") || p.starts_with("/api/me/onboarding") =>
+        {
+            (
+                "406 Not Acceptable",
+                vec![],
+                json!({"error": "Only HTML requests are supported here"}).to_string(),
+            )
         }
         ("GET", p) if p.starts_with("/api/redemptions/") && p.ends_with("/gift-code") => {
             if authed {
@@ -626,12 +635,33 @@ fn cli_auth_otp_import_redaction_and_logout() {
         &["redemption-code", "red-1"][..],
         &["referral", "status"][..],
         &["notifications", "--limit", "20"][..],
-        &["onboarding", "status"][..],
         &["offerwall", "--provider", "skyflag"][..],
     ] {
         let out = run_cli(&tmp, &srv.base_url, sub, None);
         assert_eq!(out.status.code(), Some(0), "failed subcommand: {:?}", sub);
     }
+
+    // onboarding status は実サーバーに JSON 経路が無いため 4 で失敗し、
+    // ROUTE_MISMATCH（認証切れと誤解しやすい）ではなく JSON_ROUTE_UNAVAILABLE を返す
+    let out_onb = run_cli(&tmp, &srv.base_url, &["onboarding", "status"], None);
+    assert_eq!(out_onb.status.code(), Some(4));
+    let onb_err: Value = serde_json::from_slice(&out_onb.stderr).unwrap();
+    assert_eq!(onb_err["code"], "JSON_ROUTE_UNAVAILABLE");
+    assert_eq!(onb_err["status"], 406);
+    assert_eq!(onb_err["retryable"], false);
+    assert_eq!(
+        onb_err["endpoint"], "GET /api/onboarding/first-bet",
+        "対象エンドポイントが分かる"
+    );
+    assert_eq!(
+        onb_err["response"]["error"],
+        "Only HTML requests are supported here",
+        "応答全文が残る"
+    );
+    assert!(
+        onb_err["hints"].as_array().map(|a| a.len()).unwrap_or(0) > 0,
+        "必要な案内が入る"
+    );
 
     // Logout removes state
     let out_lo = run_cli(&tmp, &srv.base_url, &["auth", "logout", "--yes"], None);
@@ -709,7 +739,6 @@ fn cli_mutations_confirmation_dry_run_and_exit_code_separation() {
         vec!["referral", "redeem", "--code", "abcd1234", "--yes"],
         vec!["profile", "update", "--gender", "male", "--age", "28", "--interests", "sports,anime_game", "--yes"],
         vec!["profile", "update-name", "--name", "ミラポイ太郎", "--yes"],
-        vec!["onboarding", "complete", "--yes"],
         vec!["phone", "start", "--phone", "090-1234-5678", "--yes"],
         vec!["phone", "check", "--phone", "09012345678", "--code", "654321", "--yes"],
         vec!["notifications-read", "--all", "--yes"],
@@ -728,6 +757,7 @@ fn cli_mutations_confirmation_dry_run_and_exit_code_separation() {
     }
 
     // Verify exact wire JSON payloads (no guessed fields, strict omission on profile update)
+    // take_records は取得と同時に記録を空にするため、先にミューテーション分を取得する。
     let mut_recs = srv.take_records();
     assert_eq!(mut_recs.len(), mutations.len());
     let bet_body: Value = serde_json::from_str(&mut_recs[0].body).unwrap();
@@ -739,8 +769,33 @@ fn cli_mutations_confirmation_dry_run_and_exit_code_separation() {
     assert!(profile_body.get("occupation").is_none(), "omitted field must not be serialized");
     assert_eq!(profile_body["gender"], "male");
     assert_eq!(profile_body["age"], 28);
-    let phone_body: Value = serde_json::from_str(&mut_recs[10].body).unwrap();
+    let phone_body: Value = serde_json::from_str(&mut_recs[9].body).unwrap();
     assert_eq!(phone_body, json!({"phoneNumber": "09012345678"}));
+
+    // 4c. onboarding complete は実サーバーに経路が無いため、送信せず明示エラーで止まる。
+    //     記録の取得は上のミューテーション検証より後に行う。
+    let _ = srv.take_records();
+    let out_onb_c = run_cli(&tmp, &srv.base_url, &["onboarding", "complete", "--yes"], None);
+    assert_eq!(out_onb_c.status.code(), Some(4));
+    let onb_c_err: Value = serde_json::from_slice(&out_onb_c.stderr).unwrap();
+    assert_eq!(onb_c_err["code"], "JSON_ROUTE_UNAVAILABLE");
+    assert_eq!(onb_c_err["status"], 406);
+    assert_eq!(onb_c_err["retryable"], false);
+    assert_eq!(onb_c_err["outcome_unknown"], false);
+    assert_eq!(
+        onb_c_err["endpoint"], "POST /api/me/onboarding/complete",
+        "対象エンドポイントが分かる"
+    );
+    assert!(
+        srv.take_records().is_empty(),
+        "存在しない経路へは送信しない"
+    );
+
+    // --dry-run でも成功に見せない（未実測の書き込みを成功扱いにしない）
+    let out_onb_d = run_cli(&tmp, &srv.base_url, &["onboarding", "complete", "--dry-run"], None);
+    assert_eq!(out_onb_d.status.code(), Some(4));
+    let onb_d_err: Value = serde_json::from_slice(&out_onb_d.stderr).unwrap();
+    assert_eq!(onb_d_err["code"], "JSON_ROUTE_UNAVAILABLE");
 
     // 4b. Verify 401 preserves local state file (never deletes state on auth rejection)
     let expired_state_path = tmp.path().join("expired_state.json");

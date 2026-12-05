@@ -3,6 +3,22 @@
 このプロジェクトの変更履歴は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) と
 [Semantic Versioning](https://semver.org/lang/ja/) に従います。
 
+## [0.1.2] - 2026-12-06
+
+### 変更点
+
+- HTTP 406（`Only HTML requests are supported here`）を `JSON_ROUTE_UNAVAILABLE` として扱うようにしました。従来の `ROUTE_MISMATCH` では認証切れと誤解しやすいためです。
+- `onboarding complete` は現行サーバーに JSON 経路が無いことを実測したため、存在しない経路へ送信せず、同じ分類で停止するようにしました。`--dry-run` でも成功としては返しません。
+
+### 新機能
+
+- 406 のエラー出力に `endpoint`、`response`（応答全文）、`hints`（このパスは JSON API を提供していない旨）を追加しました。
+
+### 注意点
+
+- オンボーディングの完了は CLI から実行できません。アプリ本体の画面で行ってください。
+- `onboarding status` は現行サーバーで常に 406 になります。これは認証の失敗ではなく、サーバー側が JSON を返さないためです。
+
 ## [0.1.1] - 2026-12-05
 
 ### 変更点

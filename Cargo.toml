@@ -1,6 +1,6 @@
 [package]
 name = "mirapoi"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "Unofficial headless CLI and MCP server for Mirapoi"
 license = "MIT"

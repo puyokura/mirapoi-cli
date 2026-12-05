@@ -90,6 +90,15 @@ pub enum AppError {
         body: Option<serde_json::Value>,
         hints: Vec<String>,
     },
+    /// 406。そのパスは JSON API として提供されていない（HTML 側のルートのみ）。
+    /// 認証失敗とは別物として扱う。
+    JsonRouteUnavailable {
+        status: u16,
+        message: String,
+        endpoint: String,
+        body: Option<serde_json::Value>,
+        hints: Vec<String>,
+    },
     NotSentRetryable(String),
     OutcomeUnknownDoNotRetry(String),
     Config(String),
@@ -101,9 +110,10 @@ impl AppError {
         match self {
             Self::Validation(_) | Self::ConfirmationDeclined(_) => EXIT_VALIDATION_OR_ABORT,
             Self::AuthRequired(_) | Self::AuthRejected { .. } => EXIT_AUTH_FAILURE,
-            Self::Api { .. } | Self::RouteMismatch { .. } | Self::UpgradeRequired { .. } => {
-                EXIT_API_ERROR
-            }
+            Self::Api { .. }
+            | Self::RouteMismatch { .. }
+            | Self::UpgradeRequired { .. }
+            | Self::JsonRouteUnavailable { .. } => EXIT_API_ERROR,
             Self::NotSentRetryable(_) => EXIT_NOT_SENT_RETRYABLE,
             Self::OutcomeUnknownDoNotRetry(_) => EXIT_OUTCOME_UNKNOWN,
             Self::Config(_) | Self::Io(_) => EXIT_IO_OR_CONFIG,
@@ -118,6 +128,7 @@ impl AppError {
             Self::AuthRejected { .. } => "AUTH_REJECTED",
             Self::Api { .. } => "API_ERROR",
             Self::RouteMismatch { .. } => "ROUTE_MISMATCH",
+            Self::JsonRouteUnavailable { .. } => "JSON_ROUTE_UNAVAILABLE",
             Self::UpgradeRequired { .. } => "CLIENT_UPGRADE_REQUIRED",
             Self::NotSentRetryable(_) => "NOT_SENT_RETRYABLE",
             Self::OutcomeUnknownDoNotRetry(_) => "OUTCOME_UNKNOWN_DO_NOT_RETRY",
@@ -137,9 +148,19 @@ impl AppError {
             "exit_code".to_string(),
             serde_json::Value::Number(self.exit_code().into()),
         );
+        // message は 1 行の要約にする。hints をここへ連結すると JSON で二重になる。
+        let message_line = match self {
+            Self::UpgradeRequired {
+                status, message, endpoint, ..
+            } => format!("クライアント更新要求 (HTTP {status}): {message} / 対象: {endpoint}"),
+            Self::JsonRouteUnavailable {
+                status, message, endpoint, ..
+            } => format!("API 未提供 (HTTP {status}): {message} / 対象: {endpoint}"),
+            other => other.to_string(),
+        };
         obj.insert(
             "message".to_string(),
-            serde_json::Value::String(self.to_string()),
+            serde_json::Value::String(message_line),
         );
         obj.insert(
             "retryable".to_string(),
@@ -157,6 +178,13 @@ impl AppError {
                 );
             }
             Self::UpgradeRequired {
+                status,
+                endpoint,
+                body,
+                hints,
+                ..
+            }
+            | Self::JsonRouteUnavailable {
                 status,
                 endpoint,
                 body,
@@ -220,10 +248,22 @@ impl fmt::Display for AppError {
                 endpoint,
                 hints,
                 ..
+            }
+            | Self::JsonRouteUnavailable {
+                status,
+                message,
+                endpoint,
+                hints,
+                ..
             } => {
+                let headline = if matches!(self, Self::UpgradeRequired { .. }) {
+                    "クライアント更新要求"
+                } else {
+                    "API 未提供"
+                };
                 write!(
                     f,
-                    "クライアント更新要求 (HTTP {status}): {message} / 対象: {endpoint}"
+                    "{headline} (HTTP {status}): {message} / 対象: {endpoint}"
                 )?;
                 for h in hints {
                     write!(f, "\n  - {h}")?;

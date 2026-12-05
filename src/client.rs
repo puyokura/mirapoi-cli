@@ -205,7 +205,6 @@ impl MirapoiClient {
     pub fn get_onboarding_first_bet(&self) -> AppResult<Value> {
         self.authed_request(HttpMethod::Get, "/api/onboarding/first-bet", None, false)
     }
-
     pub fn get_offerwall_link(&self, provider: &str) -> AppResult<Value> {
         let path = match provider {
             "default" | "gf" => "/api/offerwall/link",
@@ -674,11 +673,32 @@ impl MirapoiClient {
         self.authed_request(HttpMethod::Post, "/api/auth/update-user", Some(&body), true)
     }
 
+    /// オンボーディング完了は、現行サーバーに JSON 経路が存在しないことを実測済み。
+    /// `/api/me/onboarding/complete` は GET/POST とも 406 で、存在しないダミーパスと同じ応答になる。
+    /// 未実測の書き込みを成功扱いに見せないため、送信前に明示的なエラーで止める。
     pub fn complete_onboarding(&self, dry_run: bool) -> AppResult<Value> {
         if dry_run {
-            return Ok(dry_run_preview("POST", "/api/me/onboarding/complete", None));
+            return Err(AppError::JsonRouteUnavailable {
+                status: 406,
+                message: "このエンドポイントは現在 JSON API を提供していません".to_string(),
+                endpoint: "POST /api/me/onboarding/complete".to_string(),
+                body: None,
+                hints: vec![
+                    "実測: POST /api/me/onboarding/complete は 406 を返し、存在しないパスと同一応答".to_string(),
+                    "オンボーディングはアプリ本体の画面からのみ完了できます".to_string(),
+                ],
+            });
         }
-        self.authed_request(HttpMethod::Post, "/api/me/onboarding/complete", None, false)
+        Err(AppError::JsonRouteUnavailable {
+            status: 406,
+            message: "オンボーディング完了の JSON API は現行サーバーに存在しません".to_string(),
+            endpoint: "POST /api/me/onboarding/complete".to_string(),
+            body: None,
+            hints: vec![
+                "実測で 406（Only HTML requests）を確認済み。認証切れではありません".to_string(),
+                "この操作はアプリ本体から実行してください".to_string(),
+            ],
+        })
     }
 
     pub fn phone_start(&self, phone_number: &str, dry_run: bool) -> AppResult<Value> {

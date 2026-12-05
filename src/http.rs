@@ -196,12 +196,33 @@ impl HttpTransport {
             }
         }
 
+        // 406 はこのアプリのサーバーでは「そのパスは JSON API として提供されていない」を意味する。
+        // 実測で、存在しないダミーパス（/api/__probe_nonexistent_route__）と
+        // 消えた /api/onboarding* が同一の 406 応答を返すことを確認済み。
+        // 認証切れ（401）と混同させないため、専用の分類で返す。
         if resp.status == 406 || resp.content_type.contains("text/html") {
             let msg = extract_message(&resp)
                 .unwrap_or_else(|| "JSON API ではなく HTML/非対応ルート応答を受信しました".to_string());
-            return Err(AppError::RouteMismatch {
+            let hint_had_html = resp.content_type.contains("text/html");
+            let mut hints = vec![
+                format!("対象エンドポイント: {} {}", method.as_str(), path),
+                "このパスは現在 JSON API として提供されていません（認証切れではありません）".to_string(),
+            ];
+            if hint_had_html {
+                hints.push(
+                    "HTML ページとしてのみ存在するルートに JSON 要求を送った可能性があります"
+                        .to_string(),
+                );
+            }
+            hints.push(
+                "サーバー応答全文は response フィールドに含まれます".to_string(),
+            );
+            return Err(AppError::JsonRouteUnavailable {
                 status: resp.status,
                 message: msg,
+                endpoint: format!("{} {}", method.as_str(), path),
+                body: resp.json,
+                hints,
             });
         }
 
