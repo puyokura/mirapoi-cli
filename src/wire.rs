@@ -151,10 +151,16 @@ impl AppError {
         // message は 1 行の要約にする。hints をここへ連結すると JSON で二重になる。
         let message_line = match self {
             Self::UpgradeRequired {
-                status, message, endpoint, ..
+                status,
+                message,
+                endpoint,
+                ..
             } => format!("クライアント更新要求 (HTTP {status}): {message} / 対象: {endpoint}"),
             Self::JsonRouteUnavailable {
-                status, message, endpoint, ..
+                status,
+                message,
+                endpoint,
+                ..
             } => format!("API 未提供 (HTTP {status}): {message} / 対象: {endpoint}"),
             other => other.to_string(),
         };
@@ -403,7 +409,9 @@ pub fn validate_uuid(label: &str, value: &str) -> AppResult<String> {
     let trimmed = value.trim();
     Uuid::parse_str(trimmed)
         .map(|u| u.to_string())
-        .map_err(|_| AppError::Validation(format!("{label} は UUID 形式で指定してください: {trimmed}")))
+        .map_err(|_| {
+            AppError::Validation(format!("{label} は UUID 形式で指定してください: {trimmed}"))
+        })
 }
 
 pub fn validate_email(value: &str) -> AppResult<String> {
@@ -506,7 +514,11 @@ pub fn validate_gift_item_id(value: &str) -> AppResult<String> {
 
 pub fn validate_referral_code(value: &str) -> AppResult<String> {
     let normalized = value.trim().to_ascii_uppercase();
-    if normalized.is_empty() || !normalized.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) {
+    if normalized.is_empty()
+        || !normalized
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+    {
         return Err(AppError::Validation(
             "紹介コードは英数字で指定してください".to_string(),
         ));
@@ -637,7 +649,9 @@ pub fn validate_notification_ids(ids: &[String]) -> AppResult<Vec<String>> {
             "通知 ID は 1〜100 件で指定してください".to_string(),
         ));
     }
-    ids.iter().map(|id| validate_uuid("notification_id", id)).collect()
+    ids.iter()
+        .map(|id| validate_uuid("notification_id", id))
+        .collect()
 }
 
 pub fn encode_uri_component(input: &str) -> String {
@@ -679,9 +693,7 @@ pub fn build_questions_path(
 pub fn parse_cookie_header_input(raw: &str) -> AppResult<BTreeMap<String, String>> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(AppError::Validation(
-            "Cookie 文字列が空です".to_string(),
-        ));
+        return Err(AppError::Validation("Cookie 文字列が空です".to_string()));
     }
     if trimmed.contains('\r') || trimmed.contains('\n') {
         return Err(AppError::Validation(
@@ -712,7 +724,9 @@ pub fn parse_cookie_header_input(raw: &str) -> AppResult<BTreeMap<String, String
             return Err(AppError::Validation("Cookie 名が不正です".to_string()));
         }
         if v.chars().any(|c| c.is_control()) {
-            return Err(AppError::Validation("Cookie 値に制御文字が含まれています".to_string()));
+            return Err(AppError::Validation(
+                "Cookie 値に制御文字が含まれています".to_string(),
+            ));
         }
         map.insert(k.to_string(), v.to_string());
     }
@@ -816,10 +830,7 @@ mod tests {
         assert!(apply_set_cookie(&mut jar, "c=3; Path=/; HttpOnly; Secure"));
         assert!(apply_set_cookie(&mut jar, "a=; Max-Age=0; Path=/"));
         assert!(!jar.contains_key("a"));
-        assert_eq!(
-            format_cookie_header(&jar).as_deref(),
-            Some("b=2; c=3")
-        );
+        assert_eq!(format_cookie_header(&jar).as_deref(), Some("b=2; c=3"));
     }
 
     #[test]
@@ -832,6 +843,9 @@ mod tests {
         let p = build_questions_path("open", Some("all"), None).unwrap();
         assert_eq!(p, "/api/questions?status=open");
         let p2 = build_questions_path("settled", Some("soccer"), Some("abc+1")).unwrap();
-        assert_eq!(p2, "/api/questions?status=settled&category=soccer&cursor=abc%2B1");
+        assert_eq!(
+            p2,
+            "/api/questions?status=settled&category=soccer&cursor=abc%2B1"
+        );
     }
 }

@@ -184,9 +184,9 @@ fn require_confirm_or_dry_run(args: &Value, action_label: &str) -> AppResult<boo
 }
 
 fn req_str<'a>(args: &'a Value, key: &str) -> AppResult<&'a str> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| AppError::Validation(format!("必須パラメータ `{key}` (string) が不足しています")))
+    args.get(key).and_then(Value::as_str).ok_or_else(|| {
+        AppError::Validation(format!("必須パラメータ `{key}` (string) が不足しています"))
+    })
 }
 
 fn opt_str<'a>(args: &'a Value, key: &str) -> AppResult<Option<&'a str>> {
@@ -200,9 +200,11 @@ fn opt_str<'a>(args: &'a Value, key: &str) -> AppResult<Option<&'a str>> {
 }
 
 fn req_u64(args: &Value, key: &str) -> AppResult<u64> {
-    args.get(key)
-        .and_then(Value::as_u64)
-        .ok_or_else(|| AppError::Validation(format!("必須パラメータ `{key}` (非負整数) が不足しています")))
+    args.get(key).and_then(Value::as_u64).ok_or_else(|| {
+        AppError::Validation(format!(
+            "必須パラメータ `{key}` (非負整数) が不足しています"
+        ))
+    })
 }
 
 fn opt_u32(args: &Value, key: &str) -> AppResult<Option<u32>> {
@@ -212,7 +214,9 @@ fn opt_u32(args: &Value, key: &str) -> AppResult<Option<u32>> {
             .as_u64()
             .and_then(|n| u32::try_from(n).ok())
             .map(Some)
-            .ok_or_else(|| AppError::Validation(format!("パラメータ `{key}` は非負整数で指定してください"))),
+            .ok_or_else(|| {
+                AppError::Validation(format!("パラメータ `{key}` は非負整数で指定してください"))
+            }),
     }
 }
 
@@ -233,7 +237,9 @@ fn opt_str_vec(args: &Value, key: &str) -> AppResult<Option<Vec<String>>> {
             let mut out = Vec::with_capacity(arr.len());
             for v in arr {
                 let s = v.as_str().ok_or_else(|| {
-                    AppError::Validation(format!("パラメータ `{key}` の要素は string で指定してください"))
+                    AppError::Validation(format!(
+                        "パラメータ `{key}` の要素は string で指定してください"
+                    ))
                 })?;
                 out.push(s.to_string());
             }
@@ -371,7 +377,14 @@ fn dispatch_tool(client: &MirapoiClient, name: &str, args: &Value) -> AppResult<
         "bet_place" => {
             reject_unknown_keys(
                 args,
-                &["question_id", "option_index", "stake", "key", "dry_run", "confirm"],
+                &[
+                    "question_id",
+                    "option_index",
+                    "stake",
+                    "key",
+                    "dry_run",
+                    "confirm",
+                ],
             )?;
             let dry_run = require_confirm_or_dry_run(args, "bet_place")?;
             let qid = req_str(args, "question_id")?;
@@ -384,7 +397,14 @@ fn dispatch_tool(client: &MirapoiClient, name: &str, args: &Value) -> AppResult<
         "bet_update" => {
             reject_unknown_keys(
                 args,
-                &["bet_id", "option_index", "stake", "key", "dry_run", "confirm"],
+                &[
+                    "bet_id",
+                    "option_index",
+                    "stake",
+                    "key",
+                    "dry_run",
+                    "confirm",
+                ],
             )?;
             let dry_run = require_confirm_or_dry_run(args, "bet_update")?;
             let bet_id = req_str(args, "bet_id")?;
@@ -429,7 +449,14 @@ fn dispatch_tool(client: &MirapoiClient, name: &str, args: &Value) -> AppResult<
         "profile_update" => {
             reject_unknown_keys(
                 args,
-                &["gender", "age", "occupation", "interests", "dry_run", "confirm"],
+                &[
+                    "gender",
+                    "age",
+                    "occupation",
+                    "interests",
+                    "dry_run",
+                    "confirm",
+                ],
             )?;
             let dry_run = require_confirm_or_dry_run(args, "profile_update")?;
             let req = ProfileUpdateRequest {
@@ -475,7 +502,9 @@ fn dispatch_tool(client: &MirapoiClient, name: &str, args: &Value) -> AppResult<
             reject_unknown_keys(args, &["enabled", "dry_run", "confirm"])?;
             let dry_run = require_confirm_or_dry_run(args, "push_enabled")?;
             let enabled = opt_bool(args, "enabled")?.ok_or_else(|| {
-                AppError::Validation("必須パラメータ `enabled` (boolean) が不足しています".to_string())
+                AppError::Validation(
+                    "必須パラメータ `enabled` (boolean) が不足しています".to_string(),
+                )
             })?;
             client.set_push_enabled(enabled, dry_run)
         }

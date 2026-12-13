@@ -64,13 +64,9 @@ impl MirapoiClient {
     ) -> AppResult<Value> {
         let mut state = self.load_required_session()?;
         let before = state.cookies.clone();
-        let res = self.http.request_json(
-            method,
-            path,
-            body,
-            Some(&mut state.cookies),
-            is_auth_route,
-        );
+        let res =
+            self.http
+                .request_json(method, path, body, Some(&mut state.cookies), is_auth_route);
         match res {
             Ok(val) => {
                 if state.cookies != before && !state.cookies.is_empty() {
@@ -183,7 +179,10 @@ impl MirapoiClient {
                 "redemption_id を指定してください".to_string(),
             ));
         }
-        let path = format!("/api/redemptions/{}/gift-code", encode_uri_component(trimmed));
+        let path = format!(
+            "/api/redemptions/{}/gift-code",
+            encode_uri_component(trimmed)
+        );
         self.authed_request(HttpMethod::Get, &path, None, false)
     }
 
@@ -282,7 +281,11 @@ impl MirapoiClient {
         };
         let body = serde_json::to_value(&req).unwrap();
         if dry_run {
-            return Ok(dry_run_preview("POST", "/api/auth/email-otp/send-verification-otp", Some(&body)));
+            return Ok(dry_run_preview(
+                "POST",
+                "/api/auth/email-otp/send-verification-otp",
+                Some(&body),
+            ));
         }
         let resp = self.http.request_json(
             HttpMethod::Post,
@@ -324,7 +327,11 @@ impl MirapoiClient {
                 "otp": "<redacted:6-digits>",
                 "name": req.name,
             });
-            return Ok(dry_run_preview("POST", "/api/auth/sign-in/email-otp", Some(&redacted)));
+            return Ok(dry_run_preview(
+                "POST",
+                "/api/auth/sign-in/email-otp",
+                Some(&redacted),
+            ));
         }
 
         let resp = self.http.send_raw(
@@ -494,7 +501,11 @@ impl MirapoiClient {
         let req = RequestEmailChangeRequest { new_email };
         let body = serde_json::to_value(&req).unwrap();
         if dry_run {
-            return Ok(dry_run_preview("POST", "/api/auth/email-otp/request-email-change", Some(&body)));
+            return Ok(dry_run_preview(
+                "POST",
+                "/api/auth/email-otp/request-email-change",
+                Some(&body),
+            ));
         }
         self.authed_request(
             HttpMethod::Post,
@@ -519,7 +530,11 @@ impl MirapoiClient {
                 "newEmail": req.new_email,
                 "otp": "<redacted:6-digits>",
             });
-            return Ok(dry_run_preview("POST", "/api/auth/email-otp/change-email", Some(&redacted)));
+            return Ok(dry_run_preview(
+                "POST",
+                "/api/auth/email-otp/change-email",
+                Some(&redacted),
+            ));
         }
         self.authed_request(
             HttpMethod::Post,
@@ -668,7 +683,11 @@ impl MirapoiClient {
         let req = UpdateUserNameRequest { name };
         let body = serde_json::to_value(&req).unwrap();
         if dry_run {
-            return Ok(dry_run_preview("POST", "/api/auth/update-user", Some(&body)));
+            return Ok(dry_run_preview(
+                "POST",
+                "/api/auth/update-user",
+                Some(&body),
+            ));
         }
         self.authed_request(HttpMethod::Post, "/api/auth/update-user", Some(&body), true)
     }
@@ -711,12 +730,7 @@ impl MirapoiClient {
         self.authed_request(HttpMethod::Post, "/api/me/phone/start", Some(&body), false)
     }
 
-    pub fn phone_check(
-        &self,
-        phone_number: &str,
-        code: &str,
-        dry_run: bool,
-    ) -> AppResult<Value> {
+    pub fn phone_check(&self, phone_number: &str, code: &str, dry_run: bool) -> AppResult<Value> {
         let phone_number = normalize_japan_mobile_phone(phone_number)?;
         let code = normalize_six_digit_code("sms_code", code)?;
         let req = PhoneCheckRequest { phone_number, code };
@@ -726,7 +740,11 @@ impl MirapoiClient {
                 "phoneNumber": req.phone_number,
                 "code": "<redacted:6-digits>",
             });
-            return Ok(dry_run_preview("POST", "/api/me/phone/check", Some(&redacted)));
+            return Ok(dry_run_preview(
+                "POST",
+                "/api/me/phone/check",
+                Some(&redacted),
+            ));
         }
         self.authed_request(HttpMethod::Post, "/api/me/phone/check", Some(&body), false)
     }
@@ -756,7 +774,11 @@ impl MirapoiClient {
         };
         let body = serde_json::to_value(&req).unwrap();
         if dry_run {
-            return Ok(dry_run_preview("POST", "/api/notifications/read", Some(&body)));
+            return Ok(dry_run_preview(
+                "POST",
+                "/api/notifications/read",
+                Some(&body),
+            ));
         }
         self.authed_request(
             HttpMethod::Post,

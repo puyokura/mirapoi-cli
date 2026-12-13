@@ -3,6 +3,24 @@
 このプロジェクトの変更履歴は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) と
 [Semantic Versioning](https://semver.org/lang/ja/) に従います。
 
+## [Unreleased]
+
+### 変更点
+
+- プロキシ環境変数（`HTTPS_PROXY` / `https_proxy` / `HTTP_PROXY` / `http_proxy` / `ALL_PROXY` / `all_proxy` / `NO_PROXY` / `no_proxy`）を読み、プロキシ経由で接続するようにしました。
+- 従来は ureq の `proxy-from-env` が無効な構成だったため、環境変数が設定されていても直接接続していました。
+
+### 新機能
+
+- 資格情報付きプロキシ（`http://user:password@host:port`）に対応しました。
+- `NO_PROXY` の一致判定（`*` / `host` / `.domain` / `*.domain` / `host:port`）を実装しました。
+- `doctor` の `network.proxy` で、プロキシの有無・由来・認証の有無・NO_PROXY 適用を報告します。値と資格情報は出力しません。
+
+### 注意点
+
+- 変数が未設定なら直接接続します。値がパースできない場合も直接接続へフォールバックします。
+- `https://` のプロキシ URL は扱えません。`http://` または `socks5://` を指定してください。
+
 ## [0.1.2] - 2026-12-06
 
 ### 変更点

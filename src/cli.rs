@@ -311,9 +311,7 @@ pub fn parse_args(raw_args: &[String]) -> AppResult<ParsedCli> {
 
 fn next_val(args: &[String], idx: &mut usize, flag: &str) -> AppResult<String> {
     if *idx + 1 >= args.len() {
-        return Err(AppError::Validation(format!(
-            "{flag} には値が必要です"
-        )));
+        return Err(AppError::Validation(format!("{flag} には値が必要です")));
     }
     *idx += 1;
     Ok(args[*idx].clone())
@@ -396,7 +394,10 @@ fn parse_bonus(args: &[String]) -> AppResult<Command> {
             expect_no_args(tail, "bonus status")?;
             Ok(Command::BonusStatus)
         }
-        "claim" => Ok(Command::BonusClaim(parse_mutation_only(tail, "bonus claim")?)),
+        "claim" => Ok(Command::BonusClaim(parse_mutation_only(
+            tail,
+            "bonus claim",
+        )?)),
         other => Err(AppError::Validation(format!(
             "bonus の不明なサブコマンドです: {other}"
         ))),
@@ -585,13 +586,17 @@ fn parse_bet(args: &[String]) -> AppResult<Command> {
                     "--option" => {
                         let raw = next_val(tail, &mut i, "--option")?;
                         option_index = Some(raw.parse::<u32>().map_err(|_| {
-                            AppError::Validation(format!("--option は非負整数で指定してください: {raw}"))
+                            AppError::Validation(format!(
+                                "--option は非負整数で指定してください: {raw}"
+                            ))
                         })?);
                     }
                     "--stake" => {
                         let raw = next_val(tail, &mut i, "--stake")?;
                         stake = Some(raw.parse::<u64>().map_err(|_| {
-                            AppError::Validation(format!("--stake は正の整数で指定してください: {raw}"))
+                            AppError::Validation(format!(
+                                "--stake は正の整数で指定してください: {raw}"
+                            ))
                         })?);
                     }
                     "--key" => key = Some(next_val(tail, &mut i, "--key")?),
@@ -639,13 +644,17 @@ fn parse_bet(args: &[String]) -> AppResult<Command> {
                     "--option" => {
                         let raw = next_val(tail, &mut i, "--option")?;
                         option_index = Some(raw.parse::<u32>().map_err(|_| {
-                            AppError::Validation(format!("--option は非負整数で指定してください: {raw}"))
+                            AppError::Validation(format!(
+                                "--option は非負整数で指定してください: {raw}"
+                            ))
                         })?);
                     }
                     "--stake" => {
                         let raw = next_val(tail, &mut i, "--stake")?;
                         stake = Some(raw.parse::<u64>().map_err(|_| {
-                            AppError::Validation(format!("--stake は正の整数で指定してください: {raw}"))
+                            AppError::Validation(format!(
+                                "--stake は正の整数で指定してください: {raw}"
+                            ))
                         })?);
                     }
                     "--key" => key = Some(next_val(tail, &mut i, "--key")?),
@@ -771,9 +780,8 @@ fn parse_redeem(args: &[String]) -> AppResult<Command> {
         i += 1;
     }
     Ok(Command::Redeem {
-        gift_id: gift_id.ok_or_else(|| {
-            AppError::Validation("redeem には --gift-id が必要です".to_string())
-        })?,
+        gift_id: gift_id
+            .ok_or_else(|| AppError::Validation("redeem には --gift-id が必要です".to_string()))?,
         key,
         flags,
     })
@@ -1082,7 +1090,10 @@ fn parse_auth(args: &[String]) -> AppResult<Command> {
                 dry_run,
             })
         }
-        "logout" => Ok(Command::AuthLogout(parse_mutation_only(tail, "auth logout")?)),
+        "logout" => Ok(Command::AuthLogout(parse_mutation_only(
+            tail,
+            "auth logout",
+        )?)),
         "email-change-start" => {
             let mut new_email = None;
             let mut flags = MutationFlags {
@@ -1141,7 +1152,9 @@ fn parse_auth(args: &[String]) -> AppResult<Command> {
                     )
                 })?,
                 otp: otp.ok_or_else(|| {
-                    AppError::Validation("auth email-change-verify には --otp が必要です".to_string())
+                    AppError::Validation(
+                        "auth email-change-verify には --otp が必要です".to_string(),
+                    )
                 })?,
                 flags,
             })
@@ -1196,7 +1209,8 @@ pub fn confirm_mutation_with_io<R: BufRead, W: Write>(
         .map_err(|e| AppError::Io(format!("確認入力の読み取りに失敗しました: {e}")))?;
     if n == 0 {
         return Err(AppError::ConfirmationDeclined(
-            "確認入力が提供されなかったため中止しました（非対話実行時は --yes を指定してください）".to_string(),
+            "確認入力が提供されなかったため中止しました（非対話実行時は --yes を指定してください）"
+                .to_string(),
         ));
     }
     let answer = line.trim_end_matches(&['\r', '\n'][..]);

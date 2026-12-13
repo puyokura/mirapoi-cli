@@ -45,6 +45,7 @@ pub struct HttpTransport {
     timeout: Duration,
     app_platform: String,
     expo_origin: String,
+    proxy: Option<ureq::Proxy>,
 }
 
 impl HttpTransport {
@@ -54,22 +55,30 @@ impl HttpTransport {
         app_platform: String,
         expo_origin: String,
     ) -> Self {
+        // 環境変数からプロキシを解決する。未設定・NO_PROXY 一致・パース失敗は直接接続。
+        let proxy = crate::proxy::from_env(&base_url).proxy;
         Self {
             base_url,
             timeout: Duration::from_secs(timeout_secs),
             app_platform,
             expo_origin,
+            proxy,
         }
     }
 
     fn build_agent(&self) -> ureq::Agent {
-        ureq::AgentBuilder::new()
+        let mut builder = ureq::AgentBuilder::new()
             .timeout_connect(self.timeout)
             .timeout_read(self.timeout)
             .timeout_write(self.timeout)
             .timeout(self.timeout)
             .redirects(0)
-            .build()
+            // 自動の環境変数読み取りは止め、NO_PROXY を含めた解決結果だけを使う。
+            .try_proxy_from_env(false);
+        if let Some(proxy) = &self.proxy {
+            builder = builder.proxy(proxy.clone());
+        }
+        builder.build()
     }
 
     /// Sends one HTTP request without automatic retries.
@@ -89,7 +98,10 @@ impl HttpTransport {
             .request(method.as_str(), &url)
             .set("Accept", "application/json")
             .set(APP_PLATFORM_HEADER, &self.app_platform)
-            .set("User-Agent", concat!("mirapoi-cli/", env!("CARGO_PKG_VERSION")));
+            .set(
+                "User-Agent",
+                concat!("mirapoi-cli/", env!("CARGO_PKG_VERSION")),
+            );
 
         if is_auth_route {
             req = req.set(EXPO_ORIGIN_HEADER, &self.expo_origin);
@@ -182,13 +194,7 @@ impl HttpTransport {
         cookies: Option<&mut BTreeMap<String, String>>,
         is_auth_route: bool,
     ) -> AppResult<Value> {
-        let resp = self.send_raw(
-            method,
-            path,
-            body,
-            cookies.as_deref(),
-            is_auth_route,
-        )?;
+        let resp = self.send_raw(method, path, body, cookies.as_deref(), is_auth_route)?;
 
         if let Some(jar) = cookies {
             for sc in &resp.set_cookies {
@@ -201,12 +207,14 @@ impl HttpTransport {
         // 消えた /api/onboarding* が同一の 406 応答を返すことを確認済み。
         // 認証切れ（401）と混同させないため、専用の分類で返す。
         if resp.status == 406 || resp.content_type.contains("text/html") {
-            let msg = extract_message(&resp)
-                .unwrap_or_else(|| "JSON API ではなく HTML/非対応ルート応答を受信しました".to_string());
+            let msg = extract_message(&resp).unwrap_or_else(|| {
+                "JSON API ではなく HTML/非対応ルート応答を受信しました".to_string()
+            });
             let hint_had_html = resp.content_type.contains("text/html");
             let mut hints = vec![
                 format!("対象エンドポイント: {} {}", method.as_str(), path),
-                "このパスは現在 JSON API として提供されていません（認証切れではありません）".to_string(),
+                "このパスは現在 JSON API として提供されていません（認証切れではありません）"
+                    .to_string(),
             ];
             if hint_had_html {
                 hints.push(
@@ -214,9 +222,7 @@ impl HttpTransport {
                         .to_string(),
                 );
             }
-            hints.push(
-                "サーバー応答全文は response フィールドに含まれます".to_string(),
-            );
+            hints.push("サーバー応答全文は response フィールドに含まれます".to_string());
             return Err(AppError::JsonRouteUnavailable {
                 status: resp.status,
                 message: msg,
@@ -239,11 +245,7 @@ impl HttpTransport {
             let msg = extract_message(&resp)
                 .unwrap_or_else(|| "サーバーがクライアント仕様の更新を要求しています".to_string());
             let mut hints = vec![
-                format!(
-                    "対象エンドポイント: {} {}",
-                    method.as_str(),
-                    path
-                ),
+                format!("対象エンドポイント: {} {}", method.as_str(), path),
                 "サーバー応答全文は response フィールドに含まれます".to_string(),
             ];
             if crate::wire::is_question_route(path) {
@@ -270,8 +272,8 @@ impl HttpTransport {
         }
 
         if !(200..300).contains(&resp.status) {
-            let msg = extract_message(&resp)
-                .unwrap_or_else(|| format!("HTTP {} エラー", resp.status));
+            let msg =
+                extract_message(&resp).unwrap_or_else(|| format!("HTTP {} エラー", resp.status));
             return Err(AppError::Api {
                 status: resp.status,
                 message: msg,
@@ -319,7 +321,10 @@ fn classify_transport_error(method: HttpMethod, err: ureq::Transport) -> AppErro
         | ErrorKind::InsecureRequestHttpsOnly => {
             AppError::NotSentRetryable(format!("接続確立前に失敗しました: {detail}"))
         }
-        ErrorKind::Io | ErrorKind::TooManyRedirects | ErrorKind::BadStatus | ErrorKind::BadHeader => {
+        ErrorKind::Io
+        | ErrorKind::TooManyRedirects
+        | ErrorKind::BadStatus
+        | ErrorKind::BadHeader => {
             if method.is_mutating() {
                 AppError::OutcomeUnknownDoNotRetry(format!(
                     "{} 送信後に応答を確認できませんでした（サーバー状態を確認してください）: {detail}",

@@ -3,6 +3,18 @@ use crate::http::HttpMethod;
 use crate::wire::AppResult;
 use serde_json::{json, Value};
 
+/// プロキシ設定の有無を、値や資格情報を出さずに要約する。
+fn proxy_report(base_url: &str) -> Value {
+    let decision = crate::proxy::from_env(base_url);
+    json!({
+        "enabled": !decision.is_direct(),
+        "source": decision.source,
+        "uses_authentication": decision.uses_authentication,
+        "bypassed_by_no_proxy": decision.bypassed_by_no_proxy,
+        "parse_failed": decision.parse_failed,
+    })
+}
+
 /// Runs read-only layered diagnostics without mutating local state or hitting rate-limited OTP routes.
 pub fn run_doctor(client: &MirapoiClient) -> AppResult<Value> {
     let cfg = client.config();
@@ -96,8 +108,8 @@ pub fn run_doctor(client: &MirapoiClient) -> AppResult<Value> {
         );
         match (sess, me) {
             (Ok(sr), Ok(mr)) => {
-                let sess_active = sr.status == 200
-                    && sr.json.as_ref().map(|v| !v.is_null()).unwrap_or(false);
+                let sess_active =
+                    sr.status == 200 && sr.json.as_ref().map(|v| !v.is_null()).unwrap_or(false);
                 let viewer_present = mr.status == 200
                     && mr
                         .json
@@ -121,8 +133,14 @@ pub fn run_doctor(client: &MirapoiClient) -> AppResult<Value> {
         }
     };
 
-    let overall_reachable = config_check.get("ok").and_then(Value::as_bool).unwrap_or(false)
-        && unauth_me.get("ok").and_then(Value::as_bool).unwrap_or(false)
+    let overall_reachable = config_check
+        .get("ok")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        && unauth_me
+            .get("ok")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
         && unauth_predictions
             .get("ok")
             .and_then(Value::as_bool)
@@ -144,6 +162,10 @@ pub fn run_doctor(client: &MirapoiClient) -> AppResult<Value> {
         "state": {
             "path": cfg.state_path.display().to_string(),
             "summary": session_summary,
+        },
+        "network": {
+            // プロキシの値（資格情報を含みうる）は出さない。有無と由来だけを報告する。
+            "proxy": proxy_report(&cfg.base_url),
         },
         "checks": {
             "public_config": config_check,

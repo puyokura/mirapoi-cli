@@ -41,6 +41,26 @@ base_url = "https://mirapoi.jp"
 timeout_secs = 20
 ```
 
+## プロキシ
+
+外部へ直接接続できない環境では、標準のプロキシ環境変数を読みます。変数が未設定なら直接接続します。
+
+| 環境変数 | 用途 | 優先順位 |
+| --- | --- | --- |
+| `HTTPS_PROXY` / `https_proxy` | https 宛のプロキシ | 1（https 宛） |
+| `HTTP_PROXY` / `http_proxy` | http 宛のプロキシ | 1（http 宛）、5（https 宛） |
+| `ALL_PROXY` / `all_proxy` | 全スキーム共通のプロキシ | 3（https 宛）、3（http 宛） |
+| `NO_PROXY` / `no_proxy` | プロキシを使わない宛先 | 一致したら直接接続 |
+
+- 値は `http://host:port`、`socks5://host:port`、`user:password@host:port` の形式を受けます。資格情報付きのプロキシにも対応します。
+- `NO_PROXY` は `*`、`host`、`.domain`、`*.domain`、`host:port` を受けます。大文字小文字は区別しません。
+- 値がパースできない場合は直接接続へフォールバックします。別の変数へは切り替えません。
+- プロキシの値と資格情報は、`doctor` を含むいかなる出力にも含めません。有無・由来・認証の有無だけを報告します。
+
+```sh
+HTTPS_PROXY=http://user:pass@proxy.example:8080 mirapoi questions --status open
+```
+
 ## 診断（doctor）
 
 設定・状態ファイル・公開 API 到達性・認証境界を状態変更なしで診断します。

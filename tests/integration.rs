@@ -103,8 +103,7 @@ impl MockServer {
 impl Drop for MockServer {
     fn drop(&mut self) {
         // 厳格モードのフラグも所有し続けることを明示（未読フィールド警告を避ける）
-        self.strict_question_version
-            .store(true, Ordering::Relaxed);
+        self.strict_question_version.store(true, Ordering::Relaxed);
         self.stop.store(true, Ordering::Relaxed);
         if let Some(h) = self.handle.take() {
             let _ = h.join();
@@ -480,7 +479,12 @@ fn handle_conn(
     let _ = stream.flush();
 }
 
-fn run_cli(tmp: &TempDir, base_url: &str, args: &[&str], stdin_data: Option<&str>) -> std::process::Output {
+fn run_cli(
+    tmp: &TempDir,
+    base_url: &str,
+    args: &[&str],
+    stdin_data: Option<&str>,
+) -> std::process::Output {
     let cfg = tmp.path().join("config.toml");
     let st = tmp.path().join("state.json");
     let mut cmd = Command::new(BIN);
@@ -530,19 +534,33 @@ fn cli_public_reads_headers_table_and_doctor() {
     // Verify required headers sent
     let recs = srv.take_records();
     assert_eq!(recs.len(), 1);
-    assert_eq!(recs[0].headers.get("x-app-platform").map(String::as_str), Some("android"));
-    assert_eq!(recs[0].headers.get("accept").map(String::as_str), Some("application/json"));
+    assert_eq!(
+        recs[0].headers.get("x-app-platform").map(String::as_str),
+        Some("android")
+    );
+    assert_eq!(
+        recs[0].headers.get("accept").map(String::as_str),
+        Some("application/json")
+    );
 
     // questions --table (CJK full display, no truncation)
     let out_q = run_cli(
         &tmp,
         &srv.base_url,
-        &["questions", "--status", "open", "--category", "soccer", "--table"],
+        &[
+            "questions",
+            "--status",
+            "open",
+            "--category",
+            "soccer",
+            "--table",
+        ],
         None,
     );
     assert_eq!(out_q.status.code(), Some(0));
     let table_txt = String::from_utf8_lossy(&out_q.stdout);
-    assert!(table_txt.contains("非常に長い日本語のお題タイトルでも省略されず完全表示されることを検証する"));
+    assert!(table_txt
+        .contains("非常に長い日本語のお題タイトルでも省略されず完全表示されることを検証する"));
     assert!(!table_txt.contains("..."));
 
     // doctor
@@ -553,7 +571,10 @@ fn cli_public_reads_headers_table_and_doctor() {
     assert_eq!(doc["checks"]["public_config"]["status"], 200);
     assert_eq!(doc["checks"]["unauth_me_boundary"]["viewer_is_null"], true);
     assert_eq!(doc["checks"]["unauth_predictions_boundary"]["status"], 401);
-    assert_eq!(doc["checks"]["unauth_session_boundary"]["session_is_null"], true);
+    assert_eq!(
+        doc["checks"]["unauth_session_boundary"]["session_is_null"],
+        true
+    );
 }
 
 #[test]
@@ -591,7 +612,13 @@ fn cli_auth_otp_import_redaction_and_logout() {
     let out_start = run_cli(
         &tmp,
         &srv.base_url,
-        &["auth", "login-start", "--email", "user@example.com", "--yes"],
+        &[
+            "auth",
+            "login-start",
+            "--email",
+            "user@example.com",
+            "--yes",
+        ],
         None,
     );
     assert_eq!(out_start.status.code(), Some(0));
@@ -654,8 +681,7 @@ fn cli_auth_otp_import_redaction_and_logout() {
         "対象エンドポイントが分かる"
     );
     assert_eq!(
-        onb_err["response"]["error"],
-        "Only HTML requests are supported here",
+        onb_err["response"]["error"], "Only HTML requests are supported here",
         "応答全文が残る"
     );
     assert!(
@@ -705,22 +731,12 @@ fn cli_mutations_confirmation_dry_run_and_exit_code_separation() {
     assert!(srv.take_records().is_empty());
 
     // 2. Non-exact confirmation (`y`) aborts with exit 2 and sends nothing
-    let abort = run_cli(
-        &tmp,
-        &srv.base_url,
-        &["bonus", "claim"],
-        Some("y\n"),
-    );
+    let abort = run_cli(&tmp, &srv.base_url, &["bonus", "claim"], Some("y\n"));
     assert_eq!(abort.status.code(), Some(2));
     assert!(srv.take_records().is_empty());
 
     // 3. Exact `yes` sends once and succeeds
-    let ok_yes = run_cli(
-        &tmp,
-        &srv.base_url,
-        &["bonus", "claim"],
-        Some("yes\n"),
-    );
+    let ok_yes = run_cli(&tmp, &srv.base_url, &["bonus", "claim"], Some("yes\n"));
     assert_eq!(ok_yes.status.code(), Some(0));
     let recs = srv.take_records();
     assert_eq!(recs.len(), 1);
@@ -730,17 +746,72 @@ fn cli_mutations_confirmation_dry_run_and_exit_code_separation() {
     // 4. All other mutation endpoints with --yes + strict JSON body verification
     let _ = srv.take_records();
     let mutations: Vec<Vec<&str>> = vec![
-        vec!["bet", "place", "--question-id", SAMPLE_UUID_1, "--option", "1", "--stake", "50", "--key", SAMPLE_UUID_2, "--yes"],
-        vec!["bet", "update", SAMPLE_UUID_1, "--option", "0", "--stake", "100", "--key", SAMPLE_UUID_2, "--yes"],
+        vec![
+            "bet",
+            "place",
+            "--question-id",
+            SAMPLE_UUID_1,
+            "--option",
+            "1",
+            "--stake",
+            "50",
+            "--key",
+            SAMPLE_UUID_2,
+            "--yes",
+        ],
+        vec![
+            "bet",
+            "update",
+            SAMPLE_UUID_1,
+            "--option",
+            "0",
+            "--stake",
+            "100",
+            "--key",
+            SAMPLE_UUID_2,
+            "--yes",
+        ],
         vec!["bet", "cancel", SAMPLE_UUID_1, "--yes"],
-        vec!["claim", "--position-id", SAMPLE_UUID_1, "--receive-as", "point", "--yes"],
+        vec![
+            "claim",
+            "--position-id",
+            SAMPLE_UUID_1,
+            "--receive-as",
+            "point",
+            "--yes",
+        ],
         vec!["claim-all", "--receive-as", "coin", "--yes"],
-        vec!["redeem", "--gift-id", "digital-gift-300", "--key", SAMPLE_UUID_2, "--yes"],
+        vec![
+            "redeem",
+            "--gift-id",
+            "digital-gift-300",
+            "--key",
+            SAMPLE_UUID_2,
+            "--yes",
+        ],
         vec!["referral", "redeem", "--code", "abcd1234", "--yes"],
-        vec!["profile", "update", "--gender", "male", "--age", "28", "--interests", "sports,anime_game", "--yes"],
+        vec![
+            "profile",
+            "update",
+            "--gender",
+            "male",
+            "--age",
+            "28",
+            "--interests",
+            "sports,anime_game",
+            "--yes",
+        ],
         vec!["profile", "update-name", "--name", "ミラポイ太郎", "--yes"],
         vec!["phone", "start", "--phone", "090-1234-5678", "--yes"],
-        vec!["phone", "check", "--phone", "09012345678", "--code", "654321", "--yes"],
+        vec![
+            "phone",
+            "check",
+            "--phone",
+            "09012345678",
+            "--code",
+            "654321",
+            "--yes",
+        ],
         vec!["notifications-read", "--all", "--yes"],
         vec!["notifications-read", "--ids", SAMPLE_UUID_1, "--yes"],
         vec!["push-enabled", "--enabled", "false", "--yes"],
@@ -766,7 +837,10 @@ fn cli_mutations_confirmation_dry_run_and_exit_code_separation() {
         json!({"questionId": SAMPLE_UUID_1, "optionIndex": 1, "stake": 50, "key": SAMPLE_UUID_2})
     );
     let profile_body: Value = serde_json::from_str(&mut_recs[7].body).unwrap();
-    assert!(profile_body.get("occupation").is_none(), "omitted field must not be serialized");
+    assert!(
+        profile_body.get("occupation").is_none(),
+        "omitted field must not be serialized"
+    );
     assert_eq!(profile_body["gender"], "male");
     assert_eq!(profile_body["age"], 28);
     let phone_body: Value = serde_json::from_str(&mut_recs[9].body).unwrap();
@@ -775,7 +849,12 @@ fn cli_mutations_confirmation_dry_run_and_exit_code_separation() {
     // 4c. onboarding complete は実サーバーに経路が無いため、送信せず明示エラーで止まる。
     //     記録の取得は上のミューテーション検証より後に行う。
     let _ = srv.take_records();
-    let out_onb_c = run_cli(&tmp, &srv.base_url, &["onboarding", "complete", "--yes"], None);
+    let out_onb_c = run_cli(
+        &tmp,
+        &srv.base_url,
+        &["onboarding", "complete", "--yes"],
+        None,
+    );
     assert_eq!(out_onb_c.status.code(), Some(4));
     let onb_c_err: Value = serde_json::from_slice(&out_onb_c.stderr).unwrap();
     assert_eq!(onb_c_err["code"], "JSON_ROUTE_UNAVAILABLE");
@@ -792,7 +871,12 @@ fn cli_mutations_confirmation_dry_run_and_exit_code_separation() {
     );
 
     // --dry-run でも成功に見せない（未実測の書き込みを成功扱いにしない）
-    let out_onb_d = run_cli(&tmp, &srv.base_url, &["onboarding", "complete", "--dry-run"], None);
+    let out_onb_d = run_cli(
+        &tmp,
+        &srv.base_url,
+        &["onboarding", "complete", "--dry-run"],
+        None,
+    );
     assert_eq!(out_onb_d.status.code(), Some(4));
     let onb_d_err: Value = serde_json::from_slice(&out_onb_d.stderr).unwrap();
     assert_eq!(onb_d_err["code"], "JSON_ROUTE_UNAVAILABLE");
@@ -815,7 +899,10 @@ fn cli_mutations_confirmation_dry_run_and_exit_code_separation() {
         .output()
         .unwrap();
     assert_eq!(exp_out.status.code(), Some(3));
-    assert!(expired_state_path.exists(), "state file must be preserved on 401");
+    assert!(
+        expired_state_path.exists(),
+        "state file must be preserved on 401"
+    );
 
     // 5. Outcome unknown (drop after POST /api/bets) -> exit 6 and NO automatic retry (exactly 1 request)
     let _ = srv.take_records();
@@ -848,12 +935,7 @@ fn cli_mutations_confirmation_dry_run_and_exit_code_separation() {
     let dead_port = dead_listener.local_addr().unwrap().port();
     drop(dead_listener);
     let dead_url = format!("http://127.0.0.1:{dead_port}");
-    let not_sent = run_cli(
-        &tmp,
-        &dead_url,
-        &["bonus", "claim", "--yes"],
-        None,
-    );
+    let not_sent = run_cli(&tmp, &dead_url, &["bonus", "claim", "--yes"], None);
     assert_eq!(not_sent.status.code(), Some(5));
     let ns_err: Value = serde_json::from_slice(&not_sent.stderr).unwrap();
     assert_eq!(ns_err["retryable"], true);
@@ -930,7 +1012,10 @@ fn mcp_initialize_list_confirm_gate_and_nonblocking_ping() {
     let no_conf: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(no_conf["id"], 3);
     assert_eq!(no_conf["result"]["isError"], true);
-    assert_eq!(no_conf["result"]["structuredContent"]["code"], "CONFIRMATION_REQUIRED");
+    assert_eq!(
+        no_conf["result"]["structuredContent"]["code"],
+        "CONFIRMATION_REQUIRED"
+    );
 
     // 4. dry_run: true works without confirm
     writeln!(
@@ -992,12 +1077,20 @@ fn questions_sends_version_header_and_only_on_question_routes() {
     let tmp = TempDir::new().unwrap();
 
     // 1) お題系には版数ヘッダが付く
-    let out_q = run_cli(&tmp, &srv.base_url, &["questions", "--status", "open"], None);
+    let out_q = run_cli(
+        &tmp,
+        &srv.base_url,
+        &["questions", "--status", "open"],
+        None,
+    );
     assert_eq!(out_q.status.code(), Some(0));
     let recs = srv.take_records();
     assert_eq!(recs.len(), 1);
     assert_eq!(
-        recs[0].headers.get("x-question-api-version").map(String::as_str),
+        recs[0]
+            .headers
+            .get("x-question-api-version")
+            .map(String::as_str),
         Some("2"),
         "questions には x-question-api-version: 2 が必須"
     );
@@ -1007,7 +1100,10 @@ fn questions_sends_version_header_and_only_on_question_routes() {
     assert_eq!(out_d.status.code(), Some(0));
     let recs = srv.take_records();
     assert_eq!(
-        recs[0].headers.get("x-question-api-version").map(String::as_str),
+        recs[0]
+            .headers
+            .get("x-question-api-version")
+            .map(String::as_str),
         Some("2")
     );
 
@@ -1040,7 +1136,12 @@ fn upgrade_required_error_reports_endpoint_body_and_hints() {
     let srv = MockServer::start_strict_question_version();
     let tmp = TempDir::new().unwrap();
 
-    let out = run_cli(&tmp, &srv.base_url, &["questions", "--status", "open"], None);
+    let out = run_cli(
+        &tmp,
+        &srv.base_url,
+        &["questions", "--status", "open"],
+        None,
+    );
     assert_eq!(out.status.code(), Some(4), "426 は API エラー扱いの exit 4");
 
     let err: Value = serde_json::from_slice(&out.stderr).unwrap();
@@ -1056,8 +1157,7 @@ fn upgrade_required_error_reports_endpoint_body_and_hints() {
     );
 
     assert_eq!(
-        err["response"]["message"],
-        "アプリを終了して、開き直してください。",
+        err["response"]["message"], "アプリを終了して、開き直してください。",
         "応答全文が response に入る"
     );
 
@@ -1078,5 +1178,8 @@ fn upgrade_required_error_reports_endpoint_body_and_hints() {
 
     // 人間向けの stderr 表示にも対象とヒントが出る（main の Display 経由）
     let stderr_text = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr_text.contains("クライアント更新要求"), "stderr の見出し: {stderr_text}");
+    assert!(
+        stderr_text.contains("クライアント更新要求"),
+        "stderr の見出し: {stderr_text}"
+    );
 }

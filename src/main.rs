@@ -4,6 +4,7 @@ mod config;
 mod doctor;
 mod http;
 mod mcp;
+mod proxy;
 mod table;
 mod wire;
 
@@ -82,7 +83,10 @@ fn run(raw_args: &[String]) -> AppResult<()> {
         Command::History => ("history", client.get_ledger_history()?),
         Command::BonusStatus => ("bonus", client.get_daily_bonus_status()?),
         Command::BonusClaim(flags) => {
-            confirm_mutation(&flags, "デイリーログインボーナス受取 (POST /api/bonus/daily)")?;
+            confirm_mutation(
+                &flags,
+                "デイリーログインボーナス受取 (POST /api/bonus/daily)",
+            )?;
             ("bonus-claim", client.claim_daily_bonus(flags.dry_run)?)
         }
         Command::Missions { one_time } => ("missions", client.get_daily_missions(one_time)?),
@@ -166,7 +170,10 @@ fn run(raw_args: &[String]) -> AppResult<()> {
             )
         }
         Command::BetCancel { bet_id, flags } => {
-            confirm_mutation(&flags, &format!("予想ベット取消 (DELETE /api/bets/{bet_id})"))?;
+            confirm_mutation(
+                &flags,
+                &format!("予想ベット取消 (DELETE /api/bets/{bet_id})"),
+            )?;
             ("bet-cancel", client.cancel_bet(&bet_id, flags.dry_run)?)
         }
         Command::Claim {
@@ -211,7 +218,10 @@ fn run(raw_args: &[String]) -> AppResult<()> {
             ("profile-update", client.update_profile(req, flags.dry_run)?)
         }
         Command::ProfileUpdateName { name, flags } => {
-            confirm_mutation(&flags, &format!("表示名更新 (POST /api/auth/update-user, name={name})"))?;
+            confirm_mutation(
+                &flags,
+                &format!("表示名更新 (POST /api/auth/update-user, name={name})"),
+            )?;
             (
                 "profile-update-name",
                 client.update_display_name(&name, flags.dry_run)?,
@@ -277,7 +287,10 @@ fn run(raw_args: &[String]) -> AppResult<()> {
             ("auth-import", client.auth_import_cookie(&raw, dry_run)?)
         }
         Command::AuthLogout(flags) => {
-            confirm_mutation(&flags, "サインアウトおよびローカル状態削除 (POST /api/auth/sign-out)")?;
+            confirm_mutation(
+                &flags,
+                "サインアウトおよびローカル状態削除 (POST /api/auth/sign-out)",
+            )?;
             ("auth-logout", client.auth_logout(flags.dry_run)?)
         }
         Command::AuthEmailChangeStart { new_email, flags } => {

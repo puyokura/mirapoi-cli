@@ -116,7 +116,11 @@ pub fn resolve_runtime_config(
 
     let raw_base = base_url_override
         .map(str::to_string)
-        .or_else(|| std::env::var(ENV_BASE_URL).ok().filter(|s| !s.trim().is_empty()))
+        .or_else(|| {
+            std::env::var(ENV_BASE_URL)
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
         .or(file_cfg.base_url)
         .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
 
@@ -178,18 +182,25 @@ pub fn load_file_config(path: &Path) -> AppResult<FileConfig> {
     if !path.exists() {
         return Ok(FileConfig::default());
     }
-    let raw = fs::read_to_string(path)
-        .map_err(|e| AppError::Config(format!("設定ファイルを読めません ({}): {e}", path.display())))?;
-    toml::from_str(&raw)
-        .map_err(|e| AppError::Config(format!("config.toml の構文が不正です: {e}")))
+    let raw = fs::read_to_string(path).map_err(|e| {
+        AppError::Config(format!(
+            "設定ファイルを読めません ({}): {e}",
+            path.display()
+        ))
+    })?;
+    toml::from_str(&raw).map_err(|e| AppError::Config(format!("config.toml の構文が不正です: {e}")))
 }
 
 pub fn load_state(path: &Path) -> AppResult<(SessionState, bool)> {
     if !path.exists() {
         return Ok((SessionState::default(), false));
     }
-    let raw = fs::read_to_string(path)
-        .map_err(|e| AppError::Io(format!("状態ファイルを読めません ({}): {e}", path.display())))?;
+    let raw = fs::read_to_string(path).map_err(|e| {
+        AppError::Io(format!(
+            "状態ファイルを読めません ({}): {e}",
+            path.display()
+        ))
+    })?;
     let state: SessionState = serde_json::from_str(&raw)
         .map_err(|e| AppError::Config(format!("状態ファイルの JSON が破損しています: {e}")))?;
     Ok((state, true))
@@ -234,9 +245,8 @@ pub fn save_state_atomic(path: &Path, state: &SessionState) -> AppResult<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|e| {
-            AppError::Io(format!("状態ファイルの権限設定に失敗しました: {e}"))
-        })?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .map_err(|e| AppError::Io(format!("状態ファイルの権限設定に失敗しました: {e}")))?;
     }
     Ok(())
 }
@@ -251,8 +261,12 @@ pub fn remove_state(path: &Path) -> AppResult<bool> {
 }
 
 fn ensure_secure_dir(dir: &Path) -> AppResult<()> {
-    fs::create_dir_all(dir)
-        .map_err(|e| AppError::Io(format!("ディレクトリを作成できません ({}): {e}", dir.display())))?;
+    fs::create_dir_all(dir).map_err(|e| {
+        AppError::Io(format!(
+            "ディレクトリを作成できません ({}): {e}",
+            dir.display()
+        ))
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -294,8 +308,10 @@ mod tests {
         let state_file = tmp.path().join("nested").join("state.json");
 
         let mut st = SessionState::default();
-        st.cookies
-            .insert("better-auth.session_token".to_string(), "super-secret-value-123".to_string());
+        st.cookies.insert(
+            "better-auth.session_token".to_string(),
+            "super-secret-value-123".to_string(),
+        );
         st.touch("email-otp");
 
         save_state_atomic(&state_file, &st).unwrap();
@@ -318,7 +334,11 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let cfg_file = tmp.path().join("config.toml");
         let st_file = tmp.path().join("state.json");
-        fs::write(&cfg_file, "base_url = \"http://127.0.0.1:9999/\"\ntimeout_secs = 12\n").unwrap();
+        fs::write(
+            &cfg_file,
+            "base_url = \"http://127.0.0.1:9999/\"\ntimeout_secs = 12\n",
+        )
+        .unwrap();
 
         let rt = resolve_runtime_config(Some(&cfg_file), Some(&st_file), None).unwrap();
         assert_eq!(rt.base_url, "http://127.0.0.1:9999");
