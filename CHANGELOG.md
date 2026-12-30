@@ -3,6 +3,21 @@
 このプロジェクトの変更履歴は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) と
 [Semantic Versioning](https://semver.org/lang/ja/) に従います。
 
+## [0.1.4] - 2026-12-30
+
+### 変更点
+
+- すべての API リクエストに `x-api-version: 6` ヘッダを送信するようにしました。サーバーがネイティブ要求に共通の版数ヘッダを要求し、未指定や 5 以下では HTTP 426（アプリを終了して、開き直してください。）を返すためです。
+- お題系 API への `x-question-api-version: 2` は継続して送信します。
+
+### 新機能
+
+- HTTP 426 の `hints` に共通の版数ヘッダ名と要求値（`x-api-version: 6`）を含めるようにしました。
+
+### 注意点
+
+- サーバーが受理する `x-api-version` が上がった場合は、再び 426 になります。その際は `CLIENT_UPGRADE_REQUIRED` の `hints` を確認してください。
+
 ## [0.1.3] - 2026-12-13
 
 ### 変更点

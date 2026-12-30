@@ -191,7 +191,7 @@ MCP クライアント設定例:
 
 ## サーバーがクライアント更新を要求したとき（HTTP 426）
 
-お題系 API はネイティブ要求に対して版数ヘッダを要求します。CLI は `x-question-api-version: 2` を自動で送るため、通常は 426 になりません。サーバー側で受理する版数が変わった場合は、次の形で原因を出します。
+全 API はネイティブ要求（`x-app-platform` 付き）に対して共通の版数ヘッダを要求します。CLI は `x-api-version: 6` を自動で送るため、通常は 426 になりません。お題系 API には `x-question-api-version: 2` も送ります。サーバー側で受理する版数が変わった場合は、次の形で原因を出します。
 
 ```json
 {
@@ -201,13 +201,14 @@ MCP クライアント設定例:
   "endpoint": "GET /api/questions?status=open",
   "response": { "message": "アプリを終了して、開き直してください。" },
   "hints": [
-    "お題系 API は x-question-api-version: 2 を要求します（CLI は送信済み。このメッセージが出る場合はサーバー側の版数期待値が更新されています）",
-    "お題一覧だけが 426 で他が 200 の場合、認証ではなく版数ゲートです"
+    "全 API は x-api-version: 6 を要求します（CLI は送信済み。このメッセージが出る場合はサーバー側の版数期待値が更新されています）",
+    "お題系 API は x-question-api-version: 2 も送信済みです",
+    "認証ではなく版数ゲートです"
   ]
 }
 ```
 
-お題系だけが 426 で、`me` や `predictions` が 200 の場合は、認証ではなく版数ゲートです。`CLIENT_UPGRADE_REQUIRED` の `endpoint`・`response`・`hints` でその切り分けができます。
+`CLIENT_UPGRADE_REQUIRED` の `endpoint`・`response`・`hints` で、認証ではなく版数ゲートであることを確認できます。
 
 ## サーバーに JSON 経路が無いとき（HTTP 406）
 

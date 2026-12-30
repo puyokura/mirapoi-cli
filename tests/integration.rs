@@ -186,6 +186,17 @@ fn handle_conn(
     }
 
     let (status, extra_headers, resp_body) = match (method.as_str(), path.as_str()) {
+        // 全 API は x-api-version: 6 を要求する（実サーバーの版数ゲートと同じ）。
+        (_, p)
+            if p.starts_with("/api/")
+                && headers.get("x-api-version").map(String::as_str) != Some("6") =>
+        {
+            (
+                "426 Upgrade Required",
+                vec![],
+                json!({"message": "アプリを終了して、開き直してください。"}).to_string(),
+            )
+        }
         ("GET", "/api/config") => (
             "200 OK",
             vec![],
@@ -537,6 +548,10 @@ fn cli_public_reads_headers_table_and_doctor() {
     assert_eq!(
         recs[0].headers.get("x-app-platform").map(String::as_str),
         Some("android")
+    );
+    assert_eq!(
+        recs[0].headers.get("x-api-version").map(String::as_str),
+        Some("6")
     );
     assert_eq!(
         recs[0].headers.get("accept").map(String::as_str),
@@ -1094,6 +1109,11 @@ fn questions_sends_version_header_and_only_on_question_routes() {
         Some("2"),
         "questions には x-question-api-version: 2 が必須"
     );
+    assert_eq!(
+        recs[0].headers.get("x-api-version").map(String::as_str),
+        Some("6"),
+        "全 API 共通の x-api-version: 6 が必須"
+    );
 
     // 2) お題詳細でも付く
     let out_d = run_cli(&tmp, &srv.base_url, &["question", SAMPLE_UUID_1], None);
@@ -1123,6 +1143,13 @@ fn questions_sends_version_header_and_only_on_question_routes() {
         assert!(
             !r.headers.contains_key("x-question-api-version"),
             "お題以外へ版数ヘッダを送ってはいけない: {} {}",
+            r.method,
+            r.path
+        );
+        assert_eq!(
+            r.headers.get("x-api-version").map(String::as_str),
+            Some("6"),
+            "全 API 共通の版数ヘッダは全経路で送る: {} {}",
             r.method,
             r.path
         );
@@ -1170,6 +1197,10 @@ fn upgrade_required_error_reports_endpoint_body_and_hints() {
     assert!(
         joined.contains("x-question-api-version"),
         "必要手続きのヒントに版数ヘッダ名が入る: {joined}"
+    );
+    assert!(
+        joined.contains("x-api-version"),
+        "共通版数ヘッダ名がヒントに入る: {joined}"
     );
     assert!(
         joined.contains("版数ゲート"),

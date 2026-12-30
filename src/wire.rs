@@ -10,10 +10,14 @@ pub const DEFAULT_APP_PLATFORM: &str = "android";
 pub const EXPO_ORIGIN_HEADER: &str = "expo-origin";
 pub const DEFAULT_EXPO_ORIGIN: &str = "mirapoi://";
 
+/// 全 API 共通の版数ゲート。
+/// サーバーは `x-app-platform` が付いた要求に対して `x-api-version` を要求する。
+/// 未指定または 5 以下は 426（アプリを終了して、開き直してください。）を返し、6 以上で通る（実測）。
+pub const API_VERSION_HEADER: &str = "x-api-version";
+pub const API_VERSION: &str = "6";
+
 /// お題系 API の版数ゲート。
-/// サーバーは `x-app-platform` が付いた要求に対して
-/// `x-question-api-version` が 2 のときだけ `/api/questions*` を通す。
-/// 1 や 3 以上、未指定は 426（アプリを終了して、開き直してください。）を返す。
+/// `/api/questions*` には `x-question-api-version: 2` も送る。
 pub const QUESTION_API_VERSION_HEADER: &str = "x-question-api-version";
 pub const QUESTION_API_VERSION: &str = "2";
 

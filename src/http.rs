@@ -98,6 +98,7 @@ impl HttpTransport {
             .request(method.as_str(), &url)
             .set("Accept", "application/json")
             .set(APP_PLATFORM_HEADER, &self.app_platform)
+            .set(crate::wire::API_VERSION_HEADER, crate::wire::API_VERSION)
             .set(
                 "User-Agent",
                 concat!("mirapoi-cli/", env!("CARGO_PKG_VERSION")),
@@ -248,16 +249,19 @@ impl HttpTransport {
                 format!("対象エンドポイント: {} {}", method.as_str(), path),
                 "サーバー応答全文は response フィールドに含まれます".to_string(),
             ];
+            hints.push(format!(
+                "全 API は {}: {} を要求します（CLI は送信済み。このメッセージが出る場合はサーバー側の版数期待値が更新されています）",
+                crate::wire::API_VERSION_HEADER,
+                crate::wire::API_VERSION
+            ));
             if crate::wire::is_question_route(path) {
                 hints.push(format!(
-                    "お題系 API は {}: {} を要求します（CLI は送信済み。このメッセージが出る場合はサーバー側の版数期待値が更新されています）",
+                    "お題系 API は {}: {} も送信済みです",
                     crate::wire::QUESTION_API_VERSION_HEADER,
                     crate::wire::QUESTION_API_VERSION
                 ));
-                hints.push(
-                    "お題一覧だけが 426 で他が 200 の場合、認証ではなく版数ゲートです".to_string(),
-                );
             }
+            hints.push("認証ではなく版数ゲートです".to_string());
             hints.push(
                 "アプリ本体を最新版に更新するか、同梱のアプリ内ブラウザから開き直してください"
                     .to_string(),
