@@ -1,4 +1,4 @@
-use crate::wire::{AppError, AppResult, ProfileUpdateRequest};
+use crate::wire::{AppError, AppResult};
 use std::io::{self, BufRead, Read, Write};
 use std::path::PathBuf;
 
@@ -45,13 +45,22 @@ pub enum Command {
     HowToPlay,
     Me,
     Questions {
-        status: String,
-        category: Option<String>,
+        tab: Option<String>,
+        subcategory: Option<String>,
+        sort: Option<String>,
         cursor: Option<String>,
+        limit: Option<u32>,
     },
     Question {
         id: String,
     },
+    QuestionHistory {
+        id: String,
+        range: Option<String>,
+    },
+    HomeTabs,
+    OpenSubcategories,
+    FeaturedQuestions,
     Predictions,
     History,
     BonusStatus,
@@ -60,9 +69,9 @@ pub enum Command {
         one_time: bool,
     },
     Gifts,
-    Redemptions,
-    RedemptionsCap,
-    RedemptionCode {
+    Exchanges,
+    ExchangesLimits,
+    ExchangeCode {
         id: String,
     },
     ReferralStatus,
@@ -72,37 +81,36 @@ pub enum Command {
     },
     Notifications {
         limit: Option<u32>,
+        before: Option<String>,
     },
     NotificationsRead {
-        all: bool,
+        id: Option<String>,
         ids: Option<Vec<String>>,
         flags: MutationFlags,
     },
-    OnboardingStatus,
-    OnboardingComplete(MutationFlags),
     Offerwall {
         provider: String,
     },
+    Hakone,
     BetPlace {
         question_id: String,
-        option_index: u32,
-        stake: u64,
+        outcome_index: u32,
+        amount: u64,
         key: Option<String>,
         flags: MutationFlags,
     },
-    BetUpdate {
-        bet_id: String,
-        option_index: u32,
-        stake: u64,
+    BetIncrease {
+        prediction_id: String,
+        amount: u64,
         key: Option<String>,
         flags: MutationFlags,
     },
     BetCancel {
-        bet_id: String,
+        prediction_id: String,
         flags: MutationFlags,
     },
     Claim {
-        position_id: String,
+        prediction_id: String,
         receive_as: String,
         flags: MutationFlags,
     },
@@ -113,10 +121,6 @@ pub enum Command {
     Redeem {
         gift_id: String,
         key: Option<String>,
-        flags: MutationFlags,
-    },
-    ProfileUpdate {
-        req: ProfileUpdateRequest,
         flags: MutationFlags,
     },
     ProfileUpdateName {
@@ -133,21 +137,12 @@ pub enum Command {
         flags: MutationFlags,
     },
     PushEnabled {
+        channel: String,
         enabled: bool,
         flags: MutationFlags,
     },
     AuthStatus {
         verify: bool,
-    },
-    AuthLoginStart {
-        email: String,
-        flags: MutationFlags,
-    },
-    AuthLoginVerify {
-        email: String,
-        otp: String,
-        name: Option<String>,
-        flags: MutationFlags,
     },
     AuthImport {
         cookie: Option<String>,
@@ -155,15 +150,6 @@ pub enum Command {
         dry_run: bool,
     },
     AuthLogout(MutationFlags),
-    AuthEmailChangeStart {
-        new_email: String,
-        flags: MutationFlags,
-    },
-    AuthEmailChangeVerify {
-        new_email: String,
-        otp: String,
-        flags: MutationFlags,
-    },
 }
 
 #[derive(Debug, Clone)]
@@ -262,6 +248,19 @@ pub fn parse_args(raw_args: &[String]) -> AppResult<ParsedCli> {
         "questions" => parse_questions(tail)?,
         "question" => parse_single_positional(tail, "question", "question_id")
             .map(|id| Command::Question { id })?,
+        "question-history" => parse_question_history(tail)?,
+        "home-tabs" => {
+            expect_no_args(tail, "home-tabs")?;
+            Command::HomeTabs
+        }
+        "open-subcategories" => {
+            expect_no_args(tail, "open-subcategories")?;
+            Command::OpenSubcategories
+        }
+        "featured-questions" => {
+            expect_no_args(tail, "featured-questions")?;
+            Command::FeaturedQuestions
+        }
         "predictions" => {
             expect_no_args(tail, "predictions")?;
             Command::Predictions
@@ -276,21 +275,29 @@ pub fn parse_args(raw_args: &[String]) -> AppResult<ParsedCli> {
             expect_no_args(tail, "gifts")?;
             Command::Gifts
         }
-        "redemptions" => {
-            expect_no_args(tail, "redemptions")?;
-            Command::Redemptions
+        "exchanges" | "redemptions" => {
+            expect_no_args(tail, head)?;
+            Command::Exchanges
         }
-        "redemptions-cap" => {
-            expect_no_args(tail, "redemptions-cap")?;
-            Command::RedemptionsCap
+        "exchanges-limits" | "redemptions-cap" | "exchanges-cap" => {
+            expect_no_args(tail, head)?;
+            Command::ExchangesLimits
         }
-        "redemption-code" => parse_single_positional(tail, "redemption-code", "redemption_id")
-            .map(|id| Command::RedemptionCode { id })?,
+        "exchange-code" | "redemption-code" => parse_single_positional(tail, head, "exchange_id")
+            .map(|id| Command::ExchangeCode { id })?,
         "referral" => parse_referral(tail)?,
         "notifications" => parse_notifications(tail)?,
         "notifications-read" => parse_notifications_read(tail)?,
-        "onboarding" => parse_onboarding(tail)?,
         "offerwall" => parse_offerwall(tail)?,
+        "hakone" => {
+            expect_no_args(tail, "hakone")?;
+            Command::Hakone
+        }
+        "onboarding" => {
+            return Err(AppError::Validation(
+                "onboarding は現行アプリ (1.0.20) で廃止されました".to_string(),
+            ));
+        }
         "bet" => parse_bet(tail)?,
         "claim" => parse_claim(tail)?,
         "claim-all" => parse_claim_all(tail)?,
@@ -358,15 +365,24 @@ fn parse_bool_str(flag: &str, raw: &str) -> AppResult<bool> {
 }
 
 fn parse_questions(args: &[String]) -> AppResult<Command> {
-    let mut status = "open".to_string();
-    let mut category = None;
+    let mut tab = None;
+    let mut subcategory = None;
+    let mut sort = None;
     let mut cursor = None;
+    let mut limit = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--status" => status = next_val(args, &mut i, "--status")?,
-            "--category" => category = Some(next_val(args, &mut i, "--category")?),
+            "--tab" => tab = Some(next_val(args, &mut i, "--tab")?),
+            "--subcategory" => subcategory = Some(next_val(args, &mut i, "--subcategory")?),
+            "--sort" => sort = Some(next_val(args, &mut i, "--sort")?),
             "--cursor" => cursor = Some(next_val(args, &mut i, "--cursor")?),
+            "--limit" => {
+                let raw = next_val(args, &mut i, "--limit")?;
+                limit = Some(raw.parse::<u32>().map_err(|_| {
+                    AppError::Validation(format!("--limit は整数で指定してください: {raw}"))
+                })?);
+            }
             other => {
                 return Err(AppError::Validation(format!(
                     "questions で未対応の引数です: {other}"
@@ -376,9 +392,42 @@ fn parse_questions(args: &[String]) -> AppResult<Command> {
         i += 1;
     }
     Ok(Command::Questions {
-        status,
-        category,
+        tab,
+        subcategory,
+        sort,
         cursor,
+        limit,
+    })
+}
+
+fn parse_question_history(args: &[String]) -> AppResult<Command> {
+    let mut id = None;
+    let mut range = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--range" => range = Some(next_val(args, &mut i, "--range")?),
+            other if other.starts_with('-') => {
+                return Err(AppError::Validation(format!(
+                    "question-history で未対応の引数です: {other}"
+                )));
+            }
+            other => {
+                if id.is_some() {
+                    return Err(AppError::Validation(format!(
+                        "question-history に余剰な引数が指定されました: {other}"
+                    )));
+                }
+                id = Some(other.to_string());
+            }
+        }
+        i += 1;
+    }
+    Ok(Command::QuestionHistory {
+        id: id.ok_or_else(|| {
+            AppError::Validation("question-history には <QUESTION_UUID> が必要です".to_string())
+        })?,
+        range,
     })
 }
 
@@ -436,7 +485,7 @@ fn parse_referral(args: &[String]) -> AppResult<Command> {
             expect_no_args(tail, "referral status")?;
             Ok(Command::ReferralStatus)
         }
-        "redeem" => {
+        "redeem" | "apply" => {
             let mut code = None;
             let mut flags = MutationFlags {
                 dry_run: false,
@@ -450,14 +499,14 @@ fn parse_referral(args: &[String]) -> AppResult<Command> {
                     "--yes" => flags.yes = true,
                     other => {
                         return Err(AppError::Validation(format!(
-                            "referral redeem で未対応の引数です: {other}"
+                            "referral {sub} で未対応の引数です: {other}"
                         )));
                     }
                 }
                 i += 1;
             }
             let code = code.ok_or_else(|| {
-                AppError::Validation("referral redeem には --code <CODE> が必要です".to_string())
+                AppError::Validation(format!("referral {sub} には --code <CODE> が必要です"))
             })?;
             Ok(Command::ReferralRedeem { code, flags })
         }
@@ -469,6 +518,7 @@ fn parse_referral(args: &[String]) -> AppResult<Command> {
 
 fn parse_notifications(args: &[String]) -> AppResult<Command> {
     let mut limit = None;
+    let mut before = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -479,6 +529,7 @@ fn parse_notifications(args: &[String]) -> AppResult<Command> {
                 })?;
                 limit = Some(n);
             }
+            "--before" => before = Some(next_val(args, &mut i, "--before")?),
             other => {
                 return Err(AppError::Validation(format!(
                     "notifications で未対応の引数です: {other}"
@@ -487,11 +538,11 @@ fn parse_notifications(args: &[String]) -> AppResult<Command> {
         }
         i += 1;
     }
-    Ok(Command::Notifications { limit })
+    Ok(Command::Notifications { limit, before })
 }
 
 fn parse_notifications_read(args: &[String]) -> AppResult<Command> {
-    let mut all = false;
+    let mut id = None;
     let mut ids: Option<Vec<String>> = None;
     let mut flags = MutationFlags {
         dry_run: false,
@@ -500,7 +551,7 @@ fn parse_notifications_read(args: &[String]) -> AppResult<Command> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--all" => all = true,
+            "--id" => id = Some(next_val(args, &mut i, "--id")?),
             "--ids" => {
                 let raw = next_val(args, &mut i, "--ids")?;
                 let list: Vec<String> = raw
@@ -520,29 +571,17 @@ fn parse_notifications_read(args: &[String]) -> AppResult<Command> {
         }
         i += 1;
     }
-    Ok(Command::NotificationsRead { all, ids, flags })
-}
-
-fn parse_onboarding(args: &[String]) -> AppResult<Command> {
-    let Some(sub) = args.first().map(String::as_str) else {
+    if id.is_some() && ids.is_some() {
         return Err(AppError::Validation(
-            "onboarding にはサブコマンド (status | complete) が必要です".to_string(),
+            "--id と --ids は同時に指定できません".to_string(),
         ));
-    };
-    let tail = &args[1..];
-    match sub {
-        "status" => {
-            expect_no_args(tail, "onboarding status")?;
-            Ok(Command::OnboardingStatus)
-        }
-        "complete" => Ok(Command::OnboardingComplete(parse_mutation_only(
-            tail,
-            "onboarding complete",
-        )?)),
-        other => Err(AppError::Validation(format!(
-            "onboarding の不明なサブコマンドです: {other}"
-        ))),
     }
+    if id.is_none() && ids.is_none() {
+        return Err(AppError::Validation(
+            "notifications-read には --id または --ids のいずれかが必要です".to_string(),
+        ));
+    }
+    Ok(Command::NotificationsRead { id, ids, flags })
 }
 
 fn parse_offerwall(args: &[String]) -> AppResult<Command> {
@@ -565,15 +604,15 @@ fn parse_offerwall(args: &[String]) -> AppResult<Command> {
 fn parse_bet(args: &[String]) -> AppResult<Command> {
     let Some(sub) = args.first().map(String::as_str) else {
         return Err(AppError::Validation(
-            "bet にはサブコマンド (place | update | cancel) が必要です".to_string(),
+            "bet にはサブコマンド (place | increase | cancel) が必要です".to_string(),
         ));
     };
     let tail = &args[1..];
     match sub {
         "place" => {
             let mut question_id = None;
-            let mut option_index = None;
-            let mut stake = None;
+            let mut outcome_index = None;
+            let mut amount = None;
             let mut key = None;
             let mut flags = MutationFlags {
                 dry_run: false,
@@ -583,19 +622,19 @@ fn parse_bet(args: &[String]) -> AppResult<Command> {
             while i < tail.len() {
                 match tail[i].as_str() {
                     "--question-id" => question_id = Some(next_val(tail, &mut i, "--question-id")?),
-                    "--option" => {
-                        let raw = next_val(tail, &mut i, "--option")?;
-                        option_index = Some(raw.parse::<u32>().map_err(|_| {
+                    "--outcome" | "--option" => {
+                        let raw = next_val(tail, &mut i, "--outcome")?;
+                        outcome_index = Some(raw.parse::<u32>().map_err(|_| {
                             AppError::Validation(format!(
-                                "--option は非負整数で指定してください: {raw}"
+                                "--outcome は非負整数で指定してください: {raw}"
                             ))
                         })?);
                     }
-                    "--stake" => {
-                        let raw = next_val(tail, &mut i, "--stake")?;
-                        stake = Some(raw.parse::<u64>().map_err(|_| {
+                    "--amount" | "--stake" => {
+                        let raw = next_val(tail, &mut i, "--amount")?;
+                        amount = Some(raw.parse::<u64>().map_err(|_| {
                             AppError::Validation(format!(
-                                "--stake は正の整数で指定してください: {raw}"
+                                "--amount は正の整数で指定してください: {raw}"
                             ))
                         })?);
                     }
@@ -614,25 +653,24 @@ fn parse_bet(args: &[String]) -> AppResult<Command> {
                 question_id: question_id.ok_or_else(|| {
                     AppError::Validation("bet place には --question-id が必要です".to_string())
                 })?,
-                option_index: option_index.ok_or_else(|| {
-                    AppError::Validation("bet place には --option が必要です".to_string())
+                outcome_index: outcome_index.ok_or_else(|| {
+                    AppError::Validation("bet place には --outcome が必要です".to_string())
                 })?,
-                stake: stake.ok_or_else(|| {
-                    AppError::Validation("bet place には --stake が必要です".to_string())
+                amount: amount.ok_or_else(|| {
+                    AppError::Validation("bet place には --amount が必要です".to_string())
                 })?,
                 key,
                 flags,
             })
         }
-        "update" => {
+        "increase" => {
             if tail.is_empty() || tail[0].starts_with('-') {
                 return Err(AppError::Validation(
-                    "bet update には先頭引数 <BET_ID> が必要です".to_string(),
+                    "bet increase には先頭引数 <PREDICTION_ID> が必要です".to_string(),
                 ));
             }
-            let bet_id = tail[0].clone();
-            let mut option_index = None;
-            let mut stake = None;
+            let prediction_id = tail[0].clone();
+            let mut amount = None;
             let mut key = None;
             let mut flags = MutationFlags {
                 dry_run: false,
@@ -641,19 +679,11 @@ fn parse_bet(args: &[String]) -> AppResult<Command> {
             let mut i = 1;
             while i < tail.len() {
                 match tail[i].as_str() {
-                    "--option" => {
-                        let raw = next_val(tail, &mut i, "--option")?;
-                        option_index = Some(raw.parse::<u32>().map_err(|_| {
+                    "--amount" | "--stake" => {
+                        let raw = next_val(tail, &mut i, "--amount")?;
+                        amount = Some(raw.parse::<u64>().map_err(|_| {
                             AppError::Validation(format!(
-                                "--option は非負整数で指定してください: {raw}"
-                            ))
-                        })?);
-                    }
-                    "--stake" => {
-                        let raw = next_val(tail, &mut i, "--stake")?;
-                        stake = Some(raw.parse::<u64>().map_err(|_| {
-                            AppError::Validation(format!(
-                                "--stake は正の整数で指定してください: {raw}"
+                                "--amount は正の整数で指定してください: {raw}"
                             ))
                         })?);
                     }
@@ -662,33 +692,36 @@ fn parse_bet(args: &[String]) -> AppResult<Command> {
                     "--yes" => flags.yes = true,
                     other => {
                         return Err(AppError::Validation(format!(
-                            "bet update で未対応の引数です: {other}"
+                            "bet increase で未対応の引数です: {other}"
                         )));
                     }
                 }
                 i += 1;
             }
-            Ok(Command::BetUpdate {
-                bet_id,
-                option_index: option_index.ok_or_else(|| {
-                    AppError::Validation("bet update には --option が必要です".to_string())
-                })?,
-                stake: stake.ok_or_else(|| {
-                    AppError::Validation("bet update には --stake が必要です".to_string())
+            Ok(Command::BetIncrease {
+                prediction_id,
+                amount: amount.ok_or_else(|| {
+                    AppError::Validation("bet increase には --amount が必要です".to_string())
                 })?,
                 key,
                 flags,
             })
         }
+        "update" => Err(AppError::Validation(
+            "bet update は現行 API で廃止されました。`bet increase <PREDICTION_ID> --amount <INT>` を使用してください".to_string(),
+        )),
         "cancel" => {
             if tail.is_empty() || tail[0].starts_with('-') {
                 return Err(AppError::Validation(
-                    "bet cancel には先頭引数 <BET_ID> が必要です".to_string(),
+                    "bet cancel には先頭引数 <PREDICTION_ID> が必要です".to_string(),
                 ));
             }
-            let bet_id = tail[0].clone();
+            let prediction_id = tail[0].clone();
             let flags = parse_mutation_only(&tail[1..], "bet cancel")?;
-            Ok(Command::BetCancel { bet_id, flags })
+            Ok(Command::BetCancel {
+                prediction_id,
+                flags,
+            })
         }
         other => Err(AppError::Validation(format!(
             "bet の不明なサブコマンドです: {other}"
@@ -697,7 +730,7 @@ fn parse_bet(args: &[String]) -> AppResult<Command> {
 }
 
 fn parse_claim(args: &[String]) -> AppResult<Command> {
-    let mut position_id = None;
+    let mut prediction_id = None;
     let mut receive_as = None;
     let mut flags = MutationFlags {
         dry_run: false,
@@ -706,7 +739,9 @@ fn parse_claim(args: &[String]) -> AppResult<Command> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--position-id" => position_id = Some(next_val(args, &mut i, "--position-id")?),
+            "--prediction-id" | "--position-id" => {
+                prediction_id = Some(next_val(args, &mut i, "--prediction-id")?)
+            }
             "--receive-as" => receive_as = Some(next_val(args, &mut i, "--receive-as")?),
             "--dry-run" => flags.dry_run = true,
             "--yes" => flags.yes = true,
@@ -719,11 +754,11 @@ fn parse_claim(args: &[String]) -> AppResult<Command> {
         i += 1;
     }
     Ok(Command::Claim {
-        position_id: position_id.ok_or_else(|| {
-            AppError::Validation("claim には --position-id が必要です".to_string())
+        prediction_id: prediction_id.ok_or_else(|| {
+            AppError::Validation("claim には --prediction-id が必要です".to_string())
         })?,
         receive_as: receive_as.ok_or_else(|| {
-            AppError::Validation("claim には --receive-as (coin|point) が必要です".to_string())
+            AppError::Validation("claim には --receive-as (coins|points) が必要です".to_string())
         })?,
         flags,
     })
@@ -751,7 +786,9 @@ fn parse_claim_all(args: &[String]) -> AppResult<Command> {
     }
     Ok(Command::ClaimAll {
         receive_as: receive_as.ok_or_else(|| {
-            AppError::Validation("claim-all には --receive-as (coin|point) が必要です".to_string())
+            AppError::Validation(
+                "claim-all には --receive-as (coins|points) が必要です".to_string(),
+            )
         })?,
         flags,
     })
@@ -790,51 +827,14 @@ fn parse_redeem(args: &[String]) -> AppResult<Command> {
 fn parse_profile(args: &[String]) -> AppResult<Command> {
     let Some(sub) = args.first().map(String::as_str) else {
         return Err(AppError::Validation(
-            "profile にはサブコマンド (update | update-name) が必要です".to_string(),
+            "profile にはサブコマンド (update-name) が必要です".to_string(),
         ));
     };
     let tail = &args[1..];
     match sub {
-        "update" => {
-            let mut req = ProfileUpdateRequest::default();
-            let mut flags = MutationFlags {
-                dry_run: false,
-                yes: false,
-            };
-            let mut i = 0;
-            while i < tail.len() {
-                match tail[i].as_str() {
-                    "--gender" => req.gender = Some(next_val(tail, &mut i, "--gender")?),
-                    "--age" => {
-                        let raw = next_val(tail, &mut i, "--age")?;
-                        req.age = Some(raw.parse::<u32>().map_err(|_| {
-                            AppError::Validation(format!("--age は整数で指定してください: {raw}"))
-                        })?);
-                    }
-                    "--occupation" => {
-                        req.occupation = Some(next_val(tail, &mut i, "--occupation")?)
-                    }
-                    "--interests" => {
-                        let raw = next_val(tail, &mut i, "--interests")?;
-                        let list: Vec<String> = raw
-                            .split(',')
-                            .map(|s| s.trim().to_string())
-                            .filter(|s| !s.is_empty())
-                            .collect();
-                        req.interests = Some(list);
-                    }
-                    "--dry-run" => flags.dry_run = true,
-                    "--yes" => flags.yes = true,
-                    other => {
-                        return Err(AppError::Validation(format!(
-                            "profile update で未対応の引数です: {other}"
-                        )));
-                    }
-                }
-                i += 1;
-            }
-            Ok(Command::ProfileUpdate { req, flags })
-        }
+        "update" => Err(AppError::Validation(
+            "profile update は現行アプリ (1.0.20) で廃止されました。表示名は `profile update-name` を使用してください".to_string(),
+        )),
         "update-name" => {
             let mut name = None;
             let mut flags = MutationFlags {
@@ -942,6 +942,7 @@ fn parse_phone(args: &[String]) -> AppResult<Command> {
 }
 
 fn parse_push_enabled(args: &[String]) -> AppResult<Command> {
+    let mut channel = None;
     let mut enabled = None;
     let mut flags = MutationFlags {
         dry_run: false,
@@ -950,6 +951,7 @@ fn parse_push_enabled(args: &[String]) -> AppResult<Command> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--channel" => channel = Some(next_val(args, &mut i, "--channel")?),
             "--enabled" => {
                 let raw = next_val(args, &mut i, "--enabled")?;
                 enabled = Some(parse_bool_str("--enabled", &raw)?);
@@ -965,6 +967,11 @@ fn parse_push_enabled(args: &[String]) -> AppResult<Command> {
         i += 1;
     }
     Ok(Command::PushEnabled {
+        channel: channel.ok_or_else(|| {
+            AppError::Validation(
+                "push-enabled には --channel results|offers が必要です".to_string(),
+            )
+        })?,
         enabled: enabled.ok_or_else(|| {
             AppError::Validation("push-enabled には --enabled true|false が必要です".to_string())
         })?,
@@ -975,7 +982,7 @@ fn parse_push_enabled(args: &[String]) -> AppResult<Command> {
 fn parse_auth(args: &[String]) -> AppResult<Command> {
     let Some(sub) = args.first().map(String::as_str) else {
         return Err(AppError::Validation(
-            "auth にはサブコマンド (status | login-start | login-verify | import | logout | email-change-start | email-change-verify) が必要です".to_string(),
+            "auth にはサブコマンド (status | import | logout) が必要です".to_string(),
         ));
     };
     let tail = &args[1..];
@@ -994,67 +1001,10 @@ fn parse_auth(args: &[String]) -> AppResult<Command> {
             }
             Ok(Command::AuthStatus { verify })
         }
-        "login-start" => {
-            let mut email = None;
-            let mut flags = MutationFlags {
-                dry_run: false,
-                yes: false,
-            };
-            let mut i = 0;
-            while i < tail.len() {
-                match tail[i].as_str() {
-                    "--email" => email = Some(next_val(tail, &mut i, "--email")?),
-                    "--dry-run" => flags.dry_run = true,
-                    "--yes" => flags.yes = true,
-                    other => {
-                        return Err(AppError::Validation(format!(
-                            "auth login-start で未対応の引数です: {other}"
-                        )));
-                    }
-                }
-                i += 1;
-            }
-            Ok(Command::AuthLoginStart {
-                email: email.ok_or_else(|| {
-                    AppError::Validation("auth login-start には --email が必要です".to_string())
-                })?,
-                flags,
-            })
-        }
-        "login-verify" => {
-            let mut email = None;
-            let mut otp = None;
-            let mut name = None;
-            let mut flags = MutationFlags {
-                dry_run: false,
-                yes: false,
-            };
-            let mut i = 0;
-            while i < tail.len() {
-                match tail[i].as_str() {
-                    "--email" => email = Some(next_val(tail, &mut i, "--email")?),
-                    "--otp" => otp = Some(next_val(tail, &mut i, "--otp")?),
-                    "--name" => name = Some(next_val(tail, &mut i, "--name")?),
-                    "--dry-run" => flags.dry_run = true,
-                    "--yes" => flags.yes = true,
-                    other => {
-                        return Err(AppError::Validation(format!(
-                            "auth login-verify で未対応の引数です: {other}"
-                        )));
-                    }
-                }
-                i += 1;
-            }
-            Ok(Command::AuthLoginVerify {
-                email: email.ok_or_else(|| {
-                    AppError::Validation("auth login-verify には --email が必要です".to_string())
-                })?,
-                otp: otp.ok_or_else(|| {
-                    AppError::Validation("auth login-verify には --otp が必要です".to_string())
-                })?,
-                name,
-                flags,
-            })
+        "login-start" | "login-verify" | "email-change-start" | "email-change-verify" => {
+            Err(AppError::Validation(format!(
+                "auth {sub} は現行アプリ (1.0.20) で廃止されました。Google/Apple ログイン後のセッション Cookie を `auth import --stdin` で取り込んでください"
+            )))
         }
         "import" => {
             let mut cookie = None;
@@ -1094,71 +1044,6 @@ fn parse_auth(args: &[String]) -> AppResult<Command> {
             tail,
             "auth logout",
         )?)),
-        "email-change-start" => {
-            let mut new_email = None;
-            let mut flags = MutationFlags {
-                dry_run: false,
-                yes: false,
-            };
-            let mut i = 0;
-            while i < tail.len() {
-                match tail[i].as_str() {
-                    "--new-email" => new_email = Some(next_val(tail, &mut i, "--new-email")?),
-                    "--dry-run" => flags.dry_run = true,
-                    "--yes" => flags.yes = true,
-                    other => {
-                        return Err(AppError::Validation(format!(
-                            "auth email-change-start で未対応の引数です: {other}"
-                        )));
-                    }
-                }
-                i += 1;
-            }
-            Ok(Command::AuthEmailChangeStart {
-                new_email: new_email.ok_or_else(|| {
-                    AppError::Validation(
-                        "auth email-change-start には --new-email が必要です".to_string(),
-                    )
-                })?,
-                flags,
-            })
-        }
-        "email-change-verify" => {
-            let mut new_email = None;
-            let mut otp = None;
-            let mut flags = MutationFlags {
-                dry_run: false,
-                yes: false,
-            };
-            let mut i = 0;
-            while i < tail.len() {
-                match tail[i].as_str() {
-                    "--new-email" => new_email = Some(next_val(tail, &mut i, "--new-email")?),
-                    "--otp" => otp = Some(next_val(tail, &mut i, "--otp")?),
-                    "--dry-run" => flags.dry_run = true,
-                    "--yes" => flags.yes = true,
-                    other => {
-                        return Err(AppError::Validation(format!(
-                            "auth email-change-verify で未対応の引数です: {other}"
-                        )));
-                    }
-                }
-                i += 1;
-            }
-            Ok(Command::AuthEmailChangeVerify {
-                new_email: new_email.ok_or_else(|| {
-                    AppError::Validation(
-                        "auth email-change-verify には --new-email が必要です".to_string(),
-                    )
-                })?,
-                otp: otp.ok_or_else(|| {
-                    AppError::Validation(
-                        "auth email-change-verify には --otp が必要です".to_string(),
-                    )
-                })?,
-                flags,
-            })
-        }
         other => Err(AppError::Validation(format!(
             "auth の不明なサブコマンドです: {other}"
         ))),
@@ -1241,6 +1126,7 @@ pub fn help_text() -> String {
   --config <PATH>      config.toml のパスを上書き (環境変数: MIRAPOI_CONFIG)
   --state <PATH>       state.json のパスを上書き (環境変数: MIRAPOI_STATE)
   --base-url <URL>     API ベース URL を上書き (環境変数: MIRAPOI_BASE_URL)
+  API 版数             config.toml の api_version または MIRAPOI_API_VERSION（既定: 6）
   --json               JSON 出力（既定）
   --table              CJK 幅対応・切り詰め無しの表出力
 
@@ -1252,48 +1138,48 @@ pub fn help_text() -> String {
 
 認証管理:
   auth status [--verify]
-  auth login-start --email <EMAIL> [--dry-run] [--yes]
-  auth login-verify --email <EMAIL> --otp <6桁> [--name <表示名>] [--dry-run] [--yes]
   auth import (--stdin | --cookie <RAW>) [--dry-run]
   auth logout [--dry-run] [--yes]
-  auth email-change-start --new-email <EMAIL> [--dry-run] [--yes]
-  auth email-change-verify --new-email <EMAIL> --otp <6桁> [--dry-run] [--yes]
 
 読み取り系:
   config
   how-to-play
   me
-  questions [--status open|settled] [--category <CAT>] [--cursor <CUR>]
+  questions [--tab recommended|new|trending|<CATEGORY>] [--subcategory <SUB>]
+            [--sort recommended|volume|published|closes|contested]
+            [--cursor <CUR>] [--limit 1..100]
   question <QUESTION_UUID>
+  question-history <QUESTION_UUID> [--range 1h|6h|1d|1w|all]
+  home-tabs
+  open-subcategories
+  featured-questions
   predictions
   history
   bonus status
   missions [--one-time true|false]
   gifts
-  redemptions
-  redemptions-cap
-  redemption-code <REDEMPTION_ID>
+  exchanges
+  exchanges-limits
+  exchange-code <EXCHANGE_ID>
   referral status
-  notifications [--limit 1..100]
-  onboarding status
+  notifications [--limit 1..100] [--before <UUID>]
   offerwall [--provider default|skyflag]
+  hakone
 
 獲得・操作系（すべて --dry-run および yes 完全一致確認 / --yes に対応）:
   bonus claim
-  bet place --question-id <UUID> --option <INT> --stake <INT> [--key <UUID>]
-  bet update <BET_UUID> --option <INT> --stake <INT> [--key <UUID>]
-  bet cancel <BET_UUID>
-  claim --position-id <UUID> --receive-as coin|point
-  claim-all --receive-as coin|point
+  bet place --question-id <UUID> --outcome <INT> --amount <INT> [--key <UUID>]
+  bet increase <PREDICTION_UUID> --amount <INT> [--key <UUID>]
+  bet cancel <PREDICTION_UUID>
+  claim --prediction-id <UUID> --receive-as coins|points
+  claim-all --receive-as coins|points
   redeem --gift-id <ID> [--key <UUID>]
   referral redeem --code <CODE>
-  profile update [--gender male|female|unspecified] [--age 10..99] [--occupation ...] [--interests a,b]
   profile update-name --name <表示名>
-  onboarding complete
   phone start --phone <070/080/090...>
   phone check --phone <070/080/090...> --code <6桁>
-  notifications-read (--all | --ids <UUID,UUID,...>)
-  push-enabled --enabled true|false
+  notifications-read (--id <UUID> | --ids <UUID,UUID,...>)
+  push-enabled --channel results|offers --enabled true|false
 
 終了コード:
   0: 成功

@@ -1,6 +1,5 @@
 use crate::wire::{
     apply_set_cookie, format_cookie_header, AppError, AppResult, APP_PLATFORM_HEADER,
-    EXPO_ORIGIN_HEADER,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -44,7 +43,7 @@ pub struct HttpTransport {
     base_url: String,
     timeout: Duration,
     app_platform: String,
-    expo_origin: String,
+    api_version: String,
     proxy: Option<ureq::Proxy>,
 }
 
@@ -53,7 +52,7 @@ impl HttpTransport {
         base_url: String,
         timeout_secs: u64,
         app_platform: String,
-        expo_origin: String,
+        api_version: String,
     ) -> Self {
         // 環境変数からプロキシを解決する。未設定・NO_PROXY 一致・パース失敗は直接接続。
         let proxy = crate::proxy::from_env(&base_url).proxy;
@@ -61,7 +60,7 @@ impl HttpTransport {
             base_url,
             timeout: Duration::from_secs(timeout_secs),
             app_platform,
-            expo_origin,
+            api_version,
             proxy,
         }
     }
@@ -90,7 +89,6 @@ impl HttpTransport {
         path: &str,
         body: Option<&Value>,
         cookies: Option<&BTreeMap<String, String>>,
-        is_auth_route: bool,
     ) -> AppResult<HttpResponse> {
         let url = format!("{}{}", self.base_url, path);
         let agent = self.build_agent();
@@ -98,24 +96,11 @@ impl HttpTransport {
             .request(method.as_str(), &url)
             .set("Accept", "application/json")
             .set(APP_PLATFORM_HEADER, &self.app_platform)
-            .set(crate::wire::API_VERSION_HEADER, crate::wire::API_VERSION)
+            .set(crate::wire::API_VERSION_HEADER, &self.api_version)
             .set(
                 "User-Agent",
                 concat!("mirapoi-cli/", env!("CARGO_PKG_VERSION")),
             );
-
-        if is_auth_route {
-            req = req.set(EXPO_ORIGIN_HEADER, &self.expo_origin);
-        }
-
-        // お題系 API はネイティブ要求に対して版数ヘッダを要求する。
-        // 付与対象を path で限定し、他エンドポイントの挙動を変えない。
-        if crate::wire::is_question_route(path) {
-            req = req.set(
-                crate::wire::QUESTION_API_VERSION_HEADER,
-                crate::wire::QUESTION_API_VERSION,
-            );
-        }
 
         if let Some(jar) = cookies {
             if let Some(cookie_hdr) = format_cookie_header(jar) {
@@ -193,9 +178,8 @@ impl HttpTransport {
         path: &str,
         body: Option<&Value>,
         cookies: Option<&mut BTreeMap<String, String>>,
-        is_auth_route: bool,
     ) -> AppResult<Value> {
-        let resp = self.send_raw(method, path, body, cookies.as_deref(), is_auth_route)?;
+        let resp = self.send_raw(method, path, body, cookies.as_deref())?;
 
         if let Some(jar) = cookies {
             for sc in &resp.set_cookies {
@@ -203,10 +187,8 @@ impl HttpTransport {
             }
         }
 
-        // 406 はこのアプリのサーバーでは「そのパスは JSON API として提供されていない」を意味する。
-        // 実測で、存在しないダミーパス（/api/__probe_nonexistent_route__）と
-        // 消えた /api/onboarding* が同一の 406 応答を返すことを確認済み。
-        // 認証切れ（401）と混同させないため、専用の分類で返す。
+        // 406 や HTML 応答は「そのパスが JSON API として提供されていない」ことを意味する。
+        // 認証切れ（401）や撤去済み API の 404 JSON と混同させないため、専用の分類で返す。
         if resp.status == 406 || resp.content_type.contains("text/html") {
             let msg = extract_message(&resp).unwrap_or_else(|| {
                 "JSON API ではなく HTML/非対応ルート応答を受信しました".to_string()
@@ -250,17 +232,10 @@ impl HttpTransport {
                 "サーバー応答全文は response フィールドに含まれます".to_string(),
             ];
             hints.push(format!(
-                "全 API は {}: {} を要求します（CLI は送信済み。このメッセージが出る場合はサーバー側の版数期待値が更新されています）",
+                "全 API は {}: {} を要求します（CLI は送信済み。このメッセージが出る場合はサーバー側の版数期待値が更新されています。config.toml の api_version または環境変数 MIRAPOI_API_VERSION で上書きできます）",
                 crate::wire::API_VERSION_HEADER,
-                crate::wire::API_VERSION
+                self.api_version
             ));
-            if crate::wire::is_question_route(path) {
-                hints.push(format!(
-                    "お題系 API は {}: {} も送信済みです",
-                    crate::wire::QUESTION_API_VERSION_HEADER,
-                    crate::wire::QUESTION_API_VERSION
-                ));
-            }
             hints.push("認証ではなく版数ゲートです".to_string());
             hints.push(
                 "アプリ本体を最新版に更新するか、同梱のアプリ内ブラウザから開き直してください"

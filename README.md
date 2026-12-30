@@ -1,12 +1,12 @@
 # mirapoi
 
-ミラポイの公開 API に対する非公式ヘッドレスクライアント（Rust 製・単一バイナリ）です。ターミナルや AI エージェント（MCP over stdio）から、お題の確認・予想ベット・デイリーボーナス受取・配当受取・ギフト交換・プロフィール管理を安全に操作できます。
+ミラポイ（Android アプリ 1.0.20 / API v6）の公開 API に対する非公式ヘッドレスクライアント（Rust 製・単一バイナリ）です。ターミナルや AI エージェント（MCP over stdio）から、お題の確認・予想・デイリーボーナス受取・配当受取・ギフト交換・プロフィール表示名の変更を安全に操作できます。
 
 ## 特徴
 
 - 単一バイナリで通常 CLI（`mirapoi <subcommand>`）と MCP サーバー（`mirapoi mcp`）を両立
 - 既定は構造化 JSON 出力、`--table` で CJK 全角幅に対応した切り詰め無しの表出力
-- アプリ標準のメール OTP 経路によるネイティブ認証に加え、ソーシャルログイン利用者向けの検証付きセッション Cookie 取り込みに対応
+- アプリの Google / Apple ログインで得たセッション Cookie を、リモート検証付きで取り込む認証に対応
 - ポイント消費や状態変更を伴う操作は `--dry-run` で送信内容を確認でき、実行には `yes` 完全一致の確認（CLI）または `confirm: true`（MCP）を要求（`auth import` は取り込み前にリモート検証を行うため確認プロンプトを持たない）
 - 送信系リクエストは自動リトライせず、終了コードで「未送信（再試行可）」「結果不明（二重送信防止）」「認証失敗」を明確に分離
 
@@ -33,13 +33,18 @@ cargo build --release
 | Linux | `$XDG_CONFIG_HOME/mirapoi/`（未設定時は `~/.config/mirapoi/`） |
 
 上書きはフラグ `--config <PATH>` / `--state <PATH>` / `--base-url <URL>` または環境変数 `MIRAPOI_CONFIG` / `MIRAPOI_STATE` / `MIRAPOI_BASE_URL` で行えます。
+API 版数ヘッダ `x-api-version` の値は `config.toml` の `api_version` または環境変数 `MIRAPOI_API_VERSION` で上書きできます（既定: `6`）。
 
 `config.toml` の例:
 
 ```toml
 base_url = "https://mirapoi.jp"
 timeout_secs = 20
+app_platform = "android"
+api_version = "6"
 ```
+
+`app_platform` は既定で `android` です。旧版にあった `expo_origin` はアプリ 1.0.20 で使われなくなったため削除しました。
 
 ## プロキシ
 
@@ -58,7 +63,7 @@ timeout_secs = 20
 - プロキシの値と資格情報は、`doctor` を含むいかなる出力にも含めません。有無・由来・認証の有無だけを報告します。
 
 ```sh
-HTTPS_PROXY=http://user:pass@proxy.example:8080 mirapoi questions --status open
+HTTPS_PROXY=http://user:pass@proxy.example:8080 mirapoi questions --tab recommended
 ```
 
 ## 診断（doctor）
@@ -69,23 +74,17 @@ HTTPS_PROXY=http://user:pass@proxy.example:8080 mirapoi questions --status open
 mirapoi doctor
 ```
 
+現行 API の前提に合わせ、未認証の `GET /api/me` と `GET /api/predictions` は 401、`GET /api/auth/get-session` は 200 `null` を期待します。`config` の `minAmount` / `maxAmount` / `minExchangeAmount` も診断結果に含めます。
+
 ## 認証
 
-認証情報（Cookie 値や OTP）はログ・エラー・`auth status`・`doctor` のいずれにも出力しません（`auth status` は有無・Cookie 名・件数・合計バイト数のみ表示します）。
+認証情報（Cookie 値）はログ・エラー・`auth status`・`doctor` のいずれにも出力しません（`auth status` は有無・Cookie 名・件数・合計バイト数のみ表示します）。
 
-### 1. メール OTP ログイン（推奨・ネイティブ経路）
+アプリ 1.0.20 のログイン画面は Google / Apple のソーシャルログインのみで、メール OTP とメールアドレス変更の経路は廃止されています。そのため CLI では、アプリまたはブラウザでログインした後のセッション Cookie を取り込む経路を使用します。
 
-```sh
-# 1) 6桁の認証コードを送信（--dry-run で送信内容の事前確認が可能）
-mirapoi auth login-start --email you@example.com
+### セッション Cookie の取り込み
 
-# 2) 届いたコードで検証してセッションを保存
-mirapoi auth login-verify --email you@example.com --otp 123456
-```
-
-### 2. セッション Cookie の取り込み（Google / Apple ログイン利用者向け）
-
-外部 OAuth（Google）および端末ネイティブ認証（Apple）はヘッドレス環境で完結しないため、該当アカウントではセッション Cookie を標準入力から検証付きで取り込めます。シェル履歴に残らない `--stdin` を使用してください。
+シェル履歴に残らない `--stdin` を使用してください。
 
 ```sh
 # 検証のみ（保存しない）
@@ -94,6 +93,8 @@ printf '%s' 'Cookieヘッダ値' | mirapoi auth import --stdin --dry-run
 # 検証して保存
 printf '%s' 'Cookieヘッダ値' | mirapoi auth import --stdin
 ```
+
+取り込み時は `GET /api/auth/get-session` が非 null のセッションを返し、`GET /api/me` が `viewer` を返すことを確認してから保存します。
 
 ### 状態確認とログアウト
 
@@ -112,51 +113,63 @@ mirapoi auth logout
 mirapoi config
 mirapoi how-to-play
 mirapoi me
-mirapoi questions --status open --category soccer --table
+mirapoi questions --tab recommended --limit 20 --table
+mirapoi questions --tab baseball --subcategory npb --sort volume --table
 mirapoi question <QUESTION_UUID>
-mirapoi gifts --table
+mirapoi question-history <QUESTION_UUID> --range 1d --table
+mirapoi home-tabs
+mirapoi open-subcategories
+mirapoi featured-questions
 mirapoi predictions --table
 mirapoi history --table
 mirapoi bonus status
 mirapoi missions
-mirapoi redemptions --table
-mirapoi redemptions-cap
-mirapoi redemption-code <REDEMPTION_ID>
+mirapoi gifts --table
+mirapoi exchanges --table
+mirapoi exchanges-limits
+mirapoi exchange-code <EXCHANGE_ID>
 mirapoi referral status
 mirapoi notifications --limit 20 --table
-mirapoi onboarding status   # 現行サーバーは JSON 未提供のため JSON_ROUTE_UNAVAILABLE を返す
+mirapoi notifications --limit 20 --before <NEXT_CURSOR_UUID> --table
 mirapoi offerwall --provider default   # または skyflag（遷移URL取得のみ）
+mirapoi hakone                         # 新春大学駅伝キャンペーンの取得のみ
 ```
 
-### 獲得・操作系（すべて `--dry-run` / `yes` 完全一致確認 / `--yes` 対応）
+- `questions` の `--tab` は `home-tabs` の `key`（`recommended` / `new` / `trending` / カテゴリ）、`--subcategory` は `open-subcategories` の `key`、`--sort` は `recommended` / `volume` / `published` / `closes` / `contested` を指定します。
+- `question-history` の `--range` は `1h` / `6h` / `1d` / `1w` / `all` です。
+- 旧版の `redemptions` / `redemptions-cap` / `redemption-code` は、それぞれ `exchanges` / `exchanges-limits` / `exchange-code` のエイリアスとして受け付けます。
+
+### 獲得・操作系（すべて `--dry-run` または `--yes` 完全一致確認に対応）
 
 ```sh
 # デイリーログインボーナス受取
 mirapoi bonus claim --dry-run
 mirapoi bonus claim
 
-# 予想ベットの新規・変更・取消
-mirapoi bet place --question-id <UUID> --option 0 --stake 100 --dry-run
-mirapoi bet update <BET_UUID> --option 1 --stake 200 --dry-run
-mirapoi bet cancel <BET_UUID> --dry-run
+# 予想の新規・増額・取消
+mirapoi bet place --question-id <UUID> --outcome 0 --amount 100 --dry-run
+mirapoi bet increase <PREDICTION_UUID> --amount 200 --dry-run
+mirapoi bet cancel <PREDICTION_UUID> --dry-run
 
-# 配当受取（coin または point）
-mirapoi claim --position-id <UUID> --receive-as point --dry-run
-mirapoi claim-all --receive-as point --dry-run
+# 配当受取（points または coins）
+mirapoi claim --prediction-id <UUID> --receive-as points --dry-run
+mirapoi claim-all --receive-as coins --dry-run
 
-# ギフト交換・紹介コード・プロフィール・通知
+# ギフト交換・紹介コード・表示名・電話番号・通知
 mirapoi redeem --gift-id digital-gift-300 --dry-run
-mirapoi referral redeem --code <CODE> --dry-run
-mirapoi profile update --gender male --age 25 --interests sports,anime_game --dry-run
+mirapoi referral redeem --code ABCDEFGH --dry-run
 mirapoi profile update-name --name 表示名 --dry-run
 mirapoi phone start --phone 09012345678 --dry-run
 mirapoi phone check --phone 09012345678 --code 123456 --dry-run
-mirapoi notifications-read --all --dry-run
+mirapoi notifications-read --id <UUID> --dry-run
 mirapoi notifications-read --ids <UUID1>,<UUID2> --dry-run
-mirapoi push-enabled --enabled false --dry-run
-mirapoi auth email-change-start --new-email new@example.com --dry-run
-mirapoi auth email-change-verify --new-email new@example.com --otp 123456 --dry-run
+mirapoi push-enabled --channel results --enabled false --dry-run
 ```
+
+- `bet place` は旧 `--option` / `--stake` も `--outcome` / `--amount` の別名として受け付けます。
+- `claim` は旧 `--position-id` も受け付けます。`--receive-as` は現行の `points` / `coins` のほか、旧 `point` / `coin` を正規化して送信します。
+- `referral redeem` は `referral apply` も別名として受け付けます。
+- 旧版の `auth login-start` / `auth login-verify` / `auth email-change-start` / `auth email-change-verify`、`onboarding status` / `onboarding complete`、`profile update`、`bet update`、`notifications-read --all` は現行 API で廃止されたため削除しました。
 
 ## MCP サーバー
 
@@ -175,7 +188,12 @@ MCP クライアント設定例:
 }
 ```
 
-状態変更・ポイント消費を伴う全ツールは `confirm: true` を指定しない限り拒否されます（`dry_run: true` で事前確認可能）。
+主なツール名:
+
+- 読み取り: `questions_list`, `question_get`, `question_history_get`, `home_tabs_get`, `open_subcategories_get`, `featured_questions_get`, `exchanges_list`, `exchanges_limits`, `exchange_code_get`, `notifications_list`, `hakone_get`
+- 書き込み: `bet_place`, `bet_increase`, `bet_cancel`, `claim`, `claim_all`, `redeem_gift`, `notifications_read`, `push_enabled`
+
+状態変更・ポイント消費を伴う全ツールは `confirm: true` を指定しない限り拒否されます（`dry_run: true` で事前確認可能）。認証は CLI の `auth import` で保存した状態を利用します。
 
 ## 終了コード
 
@@ -191,18 +209,19 @@ MCP クライアント設定例:
 
 ## サーバーがクライアント更新を要求したとき（HTTP 426）
 
-全 API はネイティブ要求（`x-app-platform` 付き）に対して共通の版数ヘッダを要求します。CLI は `x-api-version: 6` を自動で送るため、通常は 426 になりません。お題系 API には `x-question-api-version: 2` も送ります。サーバー側で受理する版数が変わった場合は、次の形で原因を出します。
+全 API はネイティブ要求（`x-app-platform` 付き）に対して共通の版数ヘッダを要求します。CLI は `x-api-version: 6` を自動で送るため、通常は 426 になりません。アプリ 1.0.20 は旧 `x-question-api-version` と `expo-origin` を送らなくなったため、CLI も送信しません。サーバー側で受理する版数が変わった場合は、`config.toml` の `api_version` または環境変数 `MIRAPOI_API_VERSION` で再ビルドなしに追随できます。それでも 426 になった場合は、次の形で原因を出します。
 
 ```json
 {
   "code": "CLIENT_UPGRADE_REQUIRED",
   "status": 426,
   "exit_code": 4,
-  "endpoint": "GET /api/questions?status=open",
+  "endpoint": "GET /api/questions?tab=recommended",
   "response": { "message": "アプリを終了して、開き直してください。" },
   "hints": [
+    "対象エンドポイント: GET /api/questions?tab=recommended",
+    "サーバー応答全文は response フィールドに含まれます",
     "全 API は x-api-version: 6 を要求します（CLI は送信済み。このメッセージが出る場合はサーバー側の版数期待値が更新されています）",
-    "お題系 API は x-question-api-version: 2 も送信済みです",
     "認証ではなく版数ゲートです"
   ]
 }
@@ -210,39 +229,29 @@ MCP クライアント設定例:
 
 `CLIENT_UPGRADE_REQUIRED` の `endpoint`・`response`・`hints` で、認証ではなく版数ゲートであることを確認できます。
 
-## サーバーに JSON 経路が無いとき（HTTP 406）
+## JSON API が 406 を返したとき
 
 406 の `Only HTML requests are supported here` は、そのパスが JSON API として提供されていないことを意味します。認証切れではありません。CLI はこれを `JSON_ROUTE_UNAVAILABLE` として返します。
 
-```json
-{
-  "code": "JSON_ROUTE_UNAVAILABLE",
-  "status": 406,
-  "exit_code": 4,
-  "endpoint": "GET /api/onboarding/first-bet",
-  "response": { "error": "Only HTML requests are supported here" },
-  "hints": [
-    "このパスは現在 JSON API として提供されていません（認証切れではありません）"
-  ]
-}
-```
-
-オンボーディングは現行サーバーに JSON 経路が無いため、`onboarding status` はこの分類で止まります。`onboarding complete` は存在しない経路へ送信せず、同じ分類で失敗します。`--dry-run` でも成功としては返しません。オンボーディングの完了はアプリ本体の画面から行ってください。
+現行サーバー（1.0.20 / API v6）では、撤去された `/api/...` ルートや存在しない `/api/...` ルートは 404 JSON（`{"message":"リソースが見つかりません"}`）を返します。CLI はこれを `API_ERROR`（終了コード 4）として応答メッセージを表示します。認証切れ（401）や版数ゲート（426）とは区別されます。
 
 ## ヘッドレス非対応・非実装の機能
 
-- **動画リワード広告・ログインボーナス倍増動画**: 広告ネットワーク側のサーバー検証コールバックのみで付与され、クライアントから直接叩ける付与 API が存在しないため非対応です。
+- **動画リワード広告**: アプリは AdMob のリワード広告を使用しますが、広告視聴と付与確認は端末 SDK 依存のため CLI では非対応です。
 - **オファーウォール案件達成**: 遷移リンクの取得（`offerwall`）のみ対応します。案件の達成判定と付与は外部提携サービス側で行われます。
-- **Google OAuth / Apple Sign-In の直接実行**: 外部ブラウザ OAuth または OS ネイティブ認証トークンが必須のため、メール OTP 認証と検証付き Cookie 取り込みで代替します。
-- **端末プッシュトークン登録・計測テレメトリ・永久アカウント退会・開発用リセット**: 端末 SDK 依存または破壊的すぎる操作のため非実装です。
+- **Google OAuth / Apple Sign-In の直接実行**: 外部ブラウザ OAuth または OS ネイティブ認証トークンが必須のため、セッション Cookie の検証付き取り込みで代替します。
+- **メール OTP ログイン・メールアドレス変更・オンボーディング完了・プロフィール属性（性別・年齢・職業・興味テーマ）更新**: アプリ 1.0.20 で廃止されました。表示名の変更（`profile update-name`）のみ対応します。
+- **端末プッシュトークン登録（`PUT/DELETE /api/push-tokens`）**: 端末 SDK 依存のため非実装です。通知カテゴリ別のプッシュ設定（`PATCH /api/push-tokens`、`push-enabled`）には対応します。
+- **Hakone（新春大学駅伝）の予想登録・変更（`PUT /api/hakone`）**: 読み取り（`hakone`）のみ対応します。
+- **計測テレメトリ・永久アカウント退会・開発用リセット**: 非実装です。
 
 ## テスト・検証実績
 
-ホスト環境（Windows x86_64）での実測結果:
+ホスト環境（Linux x86_64 / CachyOS、2026-12-30）での実測結果:
 
-- `cargo test`: 計 17 件 PASS（単体テスト 11 件 + モックサーバー結合テスト 6 件、0 failed）
+- `cargo fmt --all --check`: 成功
 - `cargo clippy --all-targets -- -D warnings`: 警告 0 件
-- リリースバイナリ（`target/release/mirapoi.exe`）を隔離した一時 `--config` / `--state` で実行し、`doctor`・公開読み取り・`--table`・未認証境界（exit 3）・未知フラグ拒否（exit 2）・`--dry-run`・MCP stdio（`initialize` / `tools/list` / `ping` / `tools/call` / `confirm` ガード / `dry_run`）の動作を確認済み
-- 実サーバーで `questions`（`open` / `settled` / カテゴリ指定 / 詳細 / `--table` / MCP `questions_list`）が継続取得できることを実測済み
-- 実サーバーで読み取り系 15 コマンドがすべて成功することを実測済み。`onboarding status` は `JSON_ROUTE_UNAVAILABLE` で 406 を返し、`onboarding complete` は送信せずに同じ分類で止まることを確認済み
-- 実アカウントでの書き込み操作は未実行（モックサーバー結合テストで全書き込みエンドポイント・冪等キー・送信 JSON 形状・リトライ禁止・終了コード分離を検証済み）
+- `cargo test`: 31 件 PASS（単体テスト 26 件 + モックサーバー結合テスト 5 件、0 failed）
+- 実サーバー（`https://mirapoi.jp`、API v6）に対して既存セッションで読み取り系 26 実行を確認済み（doctor、config、how-to-play、me、questions のタブ・サブカテゴリ・ソート・limit・table、question、question-history、home-tabs、open-subcategories、featured-questions、predictions、history、bonus status、missions、gifts、exchanges、exchanges-limits、referral status、notifications、offerwall 2 種、hakone、auth status --verify）
+- 実アカウントでの書き込み操作は未実行です。全書き込みエンドポイントのパス・HTTP メソッド・送信 JSON・冪等キー・リトライ禁止・終了コード分離はモックサーバー結合テストで検証済みです。
+- APK 1.0.20（versionCode 23、Hermes HBC v99）の静的解析とライブ読み取りの突き合わせに基づいています。仮想 Android での動的解析は行っていません。

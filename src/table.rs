@@ -79,18 +79,27 @@ fn pad_right(s: &str, target_width: usize) -> String {
 
 pub fn format_value_as_table(view: &str, val: &Value) -> String {
     match view {
-        "questions" => {
+        "questions" | "featured-questions" => {
             if let Some(items) = val.get("items").and_then(Value::as_array) {
-                let headers = &["ID", "カテゴリ", "状態", "締切", "参加者", "タイトル"];
+                let headers = &[
+                    "ID",
+                    "カテゴリ",
+                    "サブカテゴリ",
+                    "状態",
+                    "締切",
+                    "予想数",
+                    "タイトル",
+                ];
                 let rows: Vec<Vec<String>> = items
                     .iter()
                     .map(|item| {
                         vec![
                             str_field(item, "id"),
                             str_field(item, "category"),
+                            str_field(item, "subcategory"),
                             str_field(item, "status"),
                             str_field(item, "closesAt"),
-                            str_field(item, "participants"),
+                            first_field(item, &["predictionCount", "participants"]),
                             str_field(item, "title"),
                         ]
                     })
@@ -104,14 +113,14 @@ pub fn format_value_as_table(view: &str, val: &Value) -> String {
         }
         "gifts" => {
             if let Some(items) = val.get("items").and_then(Value::as_array) {
-                let headers = &["ID", "ギフト名", "必要ポイント", "額面(円)"];
+                let headers = &["ID", "ギフト名", "必要コイン", "額面(円)"];
                 let rows: Vec<Vec<String>> = items
                     .iter()
                     .map(|item| {
                         vec![
                             str_field(item, "id"),
                             str_field(item, "name"),
-                            str_field(item, "pointCost"),
+                            first_field(item, &["coinCost", "pointCost"]),
                             str_field(item, "faceValueYen"),
                         ]
                     })
@@ -121,18 +130,28 @@ pub fn format_value_as_table(view: &str, val: &Value) -> String {
         }
         "predictions" => {
             if let Some(items) = val.get("predictions").and_then(Value::as_array) {
-                let headers = &["ID", "お題ID", "状態", "受取", "ベット", "配当", "タイトル"];
+                let headers = &[
+                    "ID",
+                    "お題ID",
+                    "状態",
+                    "受取",
+                    "予想pt",
+                    "配当",
+                    "結果",
+                    "タイトル",
+                ];
                 let rows: Vec<Vec<String>> = items
                     .iter()
                     .map(|item| {
                         vec![
-                            str_field(item, "id"),
+                            first_field(item, &["predictionId", "id"]),
                             str_field(item, "questionId"),
                             str_field(item, "status"),
                             str_field(item, "claimStatus"),
-                            str_field(item, "stake"),
+                            first_field(item, &["amount", "stake"]),
                             str_field(item, "payout"),
-                            str_field(item, "questionTitle"),
+                            str_field(item, "outcomeLabel"),
+                            first_field(item, &["title", "questionTitle"]),
                         ]
                     })
                     .collect();
@@ -145,29 +164,34 @@ pub fn format_value_as_table(view: &str, val: &Value) -> String {
                 let rows: Vec<Vec<String>> = items
                     .iter()
                     .map(|item| {
+                        let detail = item
+                            .get("description")
+                            .filter(|v| !v.is_null())
+                            .map(compact_val)
+                            .unwrap_or_else(|| str_field(item, "id"));
                         vec![
                             str_field(item, "createdAt"),
                             str_field(item, "kind"),
                             str_field(item, "currency"),
                             str_field(item, "amount"),
-                            str_field(item, "description"),
+                            detail,
                         ]
                     })
                     .collect();
                 return render_table(headers, &rows);
             }
         }
-        "redemptions" => {
+        "exchanges" | "redemptions" => {
             if let Some(items) = val.get("items").and_then(Value::as_array) {
-                let headers = &["ID", "状態", "ギフト名", "消費ポイント", "日時"];
+                let headers = &["ID", "状態", "ギフト名", "消費コイン", "日時"];
                 let rows: Vec<Vec<String>> = items
                     .iter()
                     .map(|item| {
                         vec![
                             str_field(item, "id"),
                             str_field(item, "status"),
-                            str_field(item, "giftItemName"),
-                            str_field(item, "pointCost"),
+                            first_field(item, &["giftName", "giftItemName"]),
+                            first_field(item, &["coinAmount", "coinCost", "pointCost"]),
                             str_field(item, "createdAt"),
                         ]
                     })
@@ -177,18 +201,33 @@ pub fn format_value_as_table(view: &str, val: &Value) -> String {
         }
         "notifications" => {
             if let Some(items) = val.get("items").and_then(Value::as_array) {
-                let headers = &["ID", "種別", "既読", "日時", "内容"];
+                let headers = &["ID", "種別", "既読", "日時", "タイトル", "本文"];
                 let rows: Vec<Vec<String>> = items
                     .iter()
                     .map(|item| {
+                        let read_at = match item.get("readAt") {
+                            None | Some(Value::Null) => "未読".to_string(),
+                            Some(v) => compact_val(v),
+                        };
                         vec![
                             str_field(item, "id"),
                             str_field(item, "kind"),
-                            str_field(item, "readAt"),
+                            read_at,
                             str_field(item, "createdAt"),
-                            compact_val(item.get("payload").unwrap_or(&Value::Null)),
+                            str_field(item, "title"),
+                            str_field(item, "body"),
                         ]
                     })
+                    .collect();
+                return render_table(headers, &rows);
+            }
+        }
+        "question-history" => {
+            if let Some(items) = val.get("points").and_then(Value::as_array) {
+                let headers = &["日時", "配分"];
+                let rows: Vec<Vec<String>> = items
+                    .iter()
+                    .map(|item| vec![str_field(item, "at"), first_field(item, &["poolShares"])])
                     .collect();
                 return render_table(headers, &rows);
             }
@@ -235,6 +274,12 @@ fn flatten_object(prefix: &str, map: &serde_json::Map<String, Value>, rows: &mut
 
 fn str_field(obj: &Value, key: &str) -> String {
     obj.get(key).map(compact_val).unwrap_or_default()
+}
+
+fn first_field(obj: &Value, keys: &[&str]) -> String {
+    keys.iter()
+        .find_map(|key| obj.get(*key).filter(|v| !v.is_null()).map(compact_val))
+        .unwrap_or_default()
 }
 
 fn compact_val(v: &Value) -> String {

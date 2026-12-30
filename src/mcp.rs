@@ -1,6 +1,6 @@
 use crate::client::MirapoiClient;
 use crate::doctor::run_doctor;
-use crate::wire::{AppError, AppResult, ProfileUpdateRequest};
+use crate::wire::{AppError, AppResult};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 use std::sync::{Arc, Mutex};
@@ -281,16 +281,36 @@ fn dispatch_tool(client: &MirapoiClient, name: &str, args: &Value) -> AppResult<
             client.get_me()
         }
         "questions_list" => {
-            reject_unknown_keys(args, &["status", "category", "cursor"])?;
-            let status = opt_str(args, "status")?.unwrap_or("open");
-            let category = opt_str(args, "category")?;
+            reject_unknown_keys(args, &["tab", "subcategory", "sort", "cursor", "limit"])?;
+            let tab = opt_str(args, "tab")?;
+            let subcategory = opt_str(args, "subcategory")?;
+            let sort = opt_str(args, "sort")?;
             let cursor = opt_str(args, "cursor")?;
-            client.get_questions(status, category, cursor)
+            let limit = opt_u32(args, "limit")?;
+            client.get_questions(tab, subcategory, sort, cursor, limit)
         }
         "question_get" => {
             reject_unknown_keys(args, &["question_id"])?;
             let id = req_str(args, "question_id")?;
             client.get_question(id)
+        }
+        "question_history_get" => {
+            reject_unknown_keys(args, &["question_id", "range"])?;
+            let id = req_str(args, "question_id")?;
+            let range = opt_str(args, "range")?;
+            client.get_question_history(id, range)
+        }
+        "home_tabs_get" => {
+            reject_unknown_keys(args, &[])?;
+            client.get_home_tabs()
+        }
+        "open_subcategories_get" => {
+            reject_unknown_keys(args, &[])?;
+            client.get_open_subcategories()
+        }
+        "featured_questions_get" => {
+            reject_unknown_keys(args, &[])?;
+            client.get_featured_questions()
         }
         "predictions_list" => {
             reject_unknown_keys(args, &[])?;
@@ -313,36 +333,37 @@ fn dispatch_tool(client: &MirapoiClient, name: &str, args: &Value) -> AppResult<
             reject_unknown_keys(args, &[])?;
             client.get_gifts()
         }
-        "redemptions_list" => {
+        "exchanges_list" => {
             reject_unknown_keys(args, &[])?;
-            client.get_redemptions()
+            client.get_exchanges()
         }
-        "redemptions_cap" => {
+        "exchanges_limits" => {
             reject_unknown_keys(args, &[])?;
-            client.get_redemptions_monthly_cap()
+            client.get_exchanges_limits()
         }
-        "redemption_code_get" => {
-            reject_unknown_keys(args, &["redemption_id"])?;
-            let id = req_str(args, "redemption_id")?;
-            client.get_redemption_gift_code(id)
+        "exchange_code_get" => {
+            reject_unknown_keys(args, &["exchange_id"])?;
+            let id = req_str(args, "exchange_id")?;
+            client.get_exchange_gift_code(id)
         }
         "referral_status" => {
             reject_unknown_keys(args, &[])?;
             client.get_referral()
         }
         "notifications_list" => {
-            reject_unknown_keys(args, &["limit"])?;
+            reject_unknown_keys(args, &["limit", "before"])?;
             let limit = opt_u32(args, "limit")?;
-            client.get_notifications(limit)
-        }
-        "onboarding_status" => {
-            reject_unknown_keys(args, &[])?;
-            client.get_onboarding_first_bet()
+            let before = opt_str(args, "before")?;
+            client.get_notifications(limit, before)
         }
         "offerwall_link" => {
             reject_unknown_keys(args, &["provider"])?;
             let provider = opt_str(args, "provider")?.unwrap_or("default");
             client.get_offerwall_link(provider)
+        }
+        "hakone_get" => {
+            reject_unknown_keys(args, &[])?;
+            client.get_hakone()
         }
         "auth_status" => {
             reject_unknown_keys(args, &["verify_remote"])?;
@@ -350,20 +371,6 @@ fn dispatch_tool(client: &MirapoiClient, name: &str, args: &Value) -> AppResult<
             client.auth_status(verify)
         }
         // ---- Mutating tools (confirm: true required unless dry_run: true) ----
-        "auth_login_start" => {
-            reject_unknown_keys(args, &["email", "dry_run", "confirm"])?;
-            let dry_run = require_confirm_or_dry_run(args, "auth_login_start")?;
-            let email = req_str(args, "email")?;
-            client.auth_login_start(email, dry_run)
-        }
-        "auth_login_verify" => {
-            reject_unknown_keys(args, &["email", "otp", "name", "dry_run", "confirm"])?;
-            let dry_run = require_confirm_or_dry_run(args, "auth_login_verify")?;
-            let email = req_str(args, "email")?;
-            let otp = req_str(args, "otp")?;
-            let name = opt_str(args, "name")?;
-            client.auth_login_verify(email, otp, name, dry_run)
-        }
         "auth_logout" => {
             reject_unknown_keys(args, &["dry_run", "confirm"])?;
             let dry_run = require_confirm_or_dry_run(args, "auth_logout")?;
@@ -379,8 +386,8 @@ fn dispatch_tool(client: &MirapoiClient, name: &str, args: &Value) -> AppResult<
                 args,
                 &[
                     "question_id",
-                    "option_index",
-                    "stake",
+                    "outcome_index",
+                    "amount",
                     "key",
                     "dry_run",
                     "confirm",
@@ -388,44 +395,35 @@ fn dispatch_tool(client: &MirapoiClient, name: &str, args: &Value) -> AppResult<
             )?;
             let dry_run = require_confirm_or_dry_run(args, "bet_place")?;
             let qid = req_str(args, "question_id")?;
-            let option_index = u32::try_from(req_u64(args, "option_index")?)
-                .map_err(|_| AppError::Validation("option_index が範囲外です".to_string()))?;
-            let stake = req_u64(args, "stake")?;
+            let outcome_index = u32::try_from(req_u64(args, "outcome_index")?)
+                .map_err(|_| AppError::Validation("outcome_index が範囲外です".to_string()))?;
+            let amount = req_u64(args, "amount")?;
             let key = opt_str(args, "key")?;
-            client.place_bet(qid, option_index, stake, key, dry_run)
+            client.place_prediction(qid, outcome_index, amount, key, dry_run)
         }
-        "bet_update" => {
+        "bet_increase" => {
             reject_unknown_keys(
                 args,
-                &[
-                    "bet_id",
-                    "option_index",
-                    "stake",
-                    "key",
-                    "dry_run",
-                    "confirm",
-                ],
+                &["prediction_id", "amount", "key", "dry_run", "confirm"],
             )?;
-            let dry_run = require_confirm_or_dry_run(args, "bet_update")?;
-            let bet_id = req_str(args, "bet_id")?;
-            let option_index = u32::try_from(req_u64(args, "option_index")?)
-                .map_err(|_| AppError::Validation("option_index が範囲外です".to_string()))?;
-            let stake = req_u64(args, "stake")?;
+            let dry_run = require_confirm_or_dry_run(args, "bet_increase")?;
+            let prediction_id = req_str(args, "prediction_id")?;
+            let amount = req_u64(args, "amount")?;
             let key = opt_str(args, "key")?;
-            client.update_bet(bet_id, option_index, stake, key, dry_run)
+            client.increase_prediction(prediction_id, amount, key, dry_run)
         }
         "bet_cancel" => {
-            reject_unknown_keys(args, &["bet_id", "dry_run", "confirm"])?;
+            reject_unknown_keys(args, &["prediction_id", "dry_run", "confirm"])?;
             let dry_run = require_confirm_or_dry_run(args, "bet_cancel")?;
-            let bet_id = req_str(args, "bet_id")?;
-            client.cancel_bet(bet_id, dry_run)
+            let prediction_id = req_str(args, "prediction_id")?;
+            client.cancel_prediction(prediction_id, dry_run)
         }
         "claim" => {
-            reject_unknown_keys(args, &["position_id", "receive_as", "dry_run", "confirm"])?;
+            reject_unknown_keys(args, &["prediction_id", "receive_as", "dry_run", "confirm"])?;
             let dry_run = require_confirm_or_dry_run(args, "claim")?;
-            let position_id = req_str(args, "position_id")?;
+            let prediction_id = req_str(args, "prediction_id")?;
             let receive_as = req_str(args, "receive_as")?;
-            client.claim(position_id, receive_as, dry_run)
+            client.claim(prediction_id, receive_as, dry_run)
         }
         "claim_all" => {
             reject_unknown_keys(args, &["receive_as", "dry_run", "confirm"])?;
@@ -446,37 +444,11 @@ fn dispatch_tool(client: &MirapoiClient, name: &str, args: &Value) -> AppResult<
             let code = req_str(args, "code")?;
             client.redeem_referral(code, dry_run)
         }
-        "profile_update" => {
-            reject_unknown_keys(
-                args,
-                &[
-                    "gender",
-                    "age",
-                    "occupation",
-                    "interests",
-                    "dry_run",
-                    "confirm",
-                ],
-            )?;
-            let dry_run = require_confirm_or_dry_run(args, "profile_update")?;
-            let req = ProfileUpdateRequest {
-                gender: opt_str(args, "gender")?.map(str::to_string),
-                age: opt_u32(args, "age")?,
-                occupation: opt_str(args, "occupation")?.map(str::to_string),
-                interests: opt_str_vec(args, "interests")?,
-            };
-            client.update_profile(req, dry_run)
-        }
         "profile_update_name" => {
             reject_unknown_keys(args, &["name", "dry_run", "confirm"])?;
             let dry_run = require_confirm_or_dry_run(args, "profile_update_name")?;
             let new_name = req_str(args, "name")?;
             client.update_display_name(new_name, dry_run)
-        }
-        "onboarding_complete" => {
-            reject_unknown_keys(args, &["dry_run", "confirm"])?;
-            let dry_run = require_confirm_or_dry_run(args, "onboarding_complete")?;
-            client.complete_onboarding(dry_run)
         }
         "phone_start" => {
             reject_unknown_keys(args, &["phone_number", "dry_run", "confirm"])?;
@@ -492,21 +464,22 @@ fn dispatch_tool(client: &MirapoiClient, name: &str, args: &Value) -> AppResult<
             client.phone_check(phone, code, dry_run)
         }
         "notifications_read" => {
-            reject_unknown_keys(args, &["all", "ids", "dry_run", "confirm"])?;
+            reject_unknown_keys(args, &["id", "ids", "dry_run", "confirm"])?;
             let dry_run = require_confirm_or_dry_run(args, "notifications_read")?;
-            let all = opt_bool(args, "all")?.unwrap_or(false);
+            let id = opt_str(args, "id")?;
             let ids = opt_str_vec(args, "ids")?;
-            client.mark_notifications_read(all, ids, dry_run)
+            client.mark_notifications_read(id, ids, dry_run)
         }
         "push_enabled" => {
-            reject_unknown_keys(args, &["enabled", "dry_run", "confirm"])?;
+            reject_unknown_keys(args, &["channel", "enabled", "dry_run", "confirm"])?;
             let dry_run = require_confirm_or_dry_run(args, "push_enabled")?;
+            let channel = req_str(args, "channel")?;
             let enabled = opt_bool(args, "enabled")?.ok_or_else(|| {
                 AppError::Validation(
                     "必須パラメータ `enabled` (boolean) が不足しています".to_string(),
                 )
             })?;
-            client.set_push_enabled(enabled, dry_run)
+            client.set_push_enabled(enabled, channel, dry_run)
         }
         other => Err(AppError::Validation(format!("未知のツールです: {other}"))),
     }
@@ -514,273 +487,399 @@ fn dispatch_tool(client: &MirapoiClient, name: &str, args: &Value) -> AppResult<
 
 pub fn tool_definitions() -> Vec<Value> {
     vec![
-        tool("doctor", "設定・状態ファイル・API到達性・認証境界を診断する（状態変更なし）", json!({
-            "type": "object", "properties": {}, "additionalProperties": false
-        })),
-        tool("config_get", "アプリの運用パラメータ（betMin/betMax/minRedeem等）を取得する", json!({
-            "type": "object", "properties": {}, "additionalProperties": false
-        })),
-        tool("how_to_play_get", "遊び方・ボーナス・交換条件を取得する", json!({
-            "type": "object", "properties": {}, "additionalProperties": false
-        })),
-        tool("me_get", "アカウント状態・残高・未読通知数を取得する（未認証時はviewer=null）", json!({
-            "type": "object", "properties": {}, "additionalProperties": false
-        })),
-        tool("questions_list", "公開中の予想お題一覧を取得する", json!({
-            "type": "object",
-            "properties": {
-                "status": { "type": "string", "enum": ["open", "settled"] },
-                "category": { "type": "string", "enum": ["all", "baseball", "soccer", "basketball", "crypto", "weather", "market", "other"] },
-                "cursor": { "type": "string" }
-            },
-            "additionalProperties": false
-        })),
-        tool("question_get", "お題ID(UUID)を指定して詳細・オッズ・自分のポジションを取得する", json!({
-            "type": "object",
-            "properties": { "question_id": { "type": "string" } },
-            "required": ["question_id"],
-            "additionalProperties": false
-        })),
-        tool("predictions_list", "自分の参加中・結果確定済み予想一覧を取得する（要認証）", json!({
-            "type": "object", "properties": {}, "additionalProperties": false
-        })),
-        tool("history_list", "ポイント・コイン台帳履歴を取得する（要認証）", json!({
-            "type": "object", "properties": {}, "additionalProperties": false
-        })),
-        tool("bonus_status", "デイリーログインボーナスの受取状況を取得する（要認証）", json!({
-            "type": "object", "properties": {}, "additionalProperties": false
-        })),
-        tool("missions_list", "デイリーミッション進捗を取得する（要認証）", json!({
-            "type": "object",
-            "properties": { "one_time": { "type": "boolean" } },
-            "additionalProperties": false
-        })),
-        tool("gifts_list", "交換可能なギフト一覧を取得する", json!({
-            "type": "object", "properties": {}, "additionalProperties": false
-        })),
-        tool("redemptions_list", "ギフト交換履歴を取得する（要認証）", json!({
-            "type": "object", "properties": {}, "additionalProperties": false
-        })),
-        tool("redemptions_cap", "月間ギフト交換上限の消化状況を取得する（要認証）", json!({
-            "type": "object", "properties": {}, "additionalProperties": false
-        })),
-        tool("redemption_code_get", "発行済みギフト交換のギフトURL/コードを取得する（要認証）", json!({
-            "type": "object",
-            "properties": { "redemption_id": { "type": "string" } },
-            "required": ["redemption_id"],
-            "additionalProperties": false
-        })),
-        tool("referral_status", "友達紹介コードと紹介状況を取得する（要認証）", json!({
-            "type": "object", "properties": {}, "additionalProperties": false
-        })),
-        tool("notifications_list", "お知らせ・通知一覧を取得する（要認証）", json!({
-            "type": "object",
-            "properties": { "limit": { "type": "integer", "minimum": 1, "maximum": 100 } },
-            "additionalProperties": false
-        })),
-        tool("onboarding_status", "初回予想オンボーディング状況を取得する（要認証）", json!({
-            "type": "object", "properties": {}, "additionalProperties": false
-        })),
-        tool("offerwall_link", "オファーウォール遷移リンクを取得する（案件達成は外部依存のため取得のみ・要認証）", json!({
-            "type": "object",
-            "properties": { "provider": { "type": "string", "enum": ["default", "skyflag"] } },
-            "additionalProperties": false
-        })),
-        tool("auth_status", "ローカルセッションの有無・件数・長さ（値は非表示）と任意でリモート検証結果を返す", json!({
-            "type": "object",
-            "properties": { "verify_remote": { "type": "boolean" } },
-            "additionalProperties": false
-        })),
-        tool("auth_login_start", "メールOTPログイン用の6桁認証コードを送信する（confirm: true必須、dry_run対応）", json!({
-            "type": "object",
-            "properties": {
-                "email": { "type": "string" },
-                "dry_run": { "type": "boolean" },
-                "confirm": { "type": "boolean" }
-            },
-            "required": ["email"],
-            "additionalProperties": false
-        })),
-        tool("auth_login_verify", "メールOTPコードを検証しセッションを保存する（confirm: true必須、dry_run対応）", json!({
-            "type": "object",
-            "properties": {
-                "email": { "type": "string" },
-                "otp": { "type": "string" },
-                "name": { "type": "string" },
-                "dry_run": { "type": "boolean" },
-                "confirm": { "type": "boolean" }
-            },
-            "required": ["email", "otp"],
-            "additionalProperties": false
-        })),
-        tool("auth_logout", "サーバーへサインアウトを送りローカル状態を削除する（confirm: true必須、dry_run対応）", json!({
-            "type": "object",
-            "properties": {
-                "dry_run": { "type": "boolean" },
-                "confirm": { "type": "boolean" }
-            },
-            "additionalProperties": false
-        })),
-        tool("bonus_claim", "デイリーログインボーナスを受け取る（confirm: true必須、dry_run対応）", json!({
-            "type": "object",
-            "properties": {
-                "dry_run": { "type": "boolean" },
-                "confirm": { "type": "boolean" }
-            },
-            "additionalProperties": false
-        })),
-        tool("bet_place", "お題に新規ベットを行う（confirm: true必須、dry_run対応）", json!({
-            "type": "object",
-            "properties": {
-                "question_id": { "type": "string" },
-                "option_index": { "type": "integer", "minimum": 0 },
-                "stake": { "type": "integer", "minimum": 1 },
-                "key": { "type": "string" },
-                "dry_run": { "type": "boolean" },
-                "confirm": { "type": "boolean" }
-            },
-            "required": ["question_id", "option_index", "stake"],
-            "additionalProperties": false
-        })),
-        tool("bet_update", "既存ベットの選択肢またはベット額を変更する（confirm: true必須、dry_run対応）", json!({
-            "type": "object",
-            "properties": {
-                "bet_id": { "type": "string" },
-                "option_index": { "type": "integer", "minimum": 0 },
-                "stake": { "type": "integer", "minimum": 1 },
-                "key": { "type": "string" },
-                "dry_run": { "type": "boolean" },
-                "confirm": { "type": "boolean" }
-            },
-            "required": ["bet_id", "option_index", "stake"],
-            "additionalProperties": false
-        })),
-        tool("bet_cancel", "既存ベットを取り消す（confirm: true必須、dry_run対応）", json!({
-            "type": "object",
-            "properties": {
-                "bet_id": { "type": "string" },
-                "dry_run": { "type": "boolean" },
-                "confirm": { "type": "boolean" }
-            },
-            "required": ["bet_id"],
-            "additionalProperties": false
-        })),
-        tool("claim", "確定済みポジションの配当をcoinまたはpointで受け取る（confirm: true必須、dry_run対応）", json!({
-            "type": "object",
-            "properties": {
-                "position_id": { "type": "string" },
-                "receive_as": { "type": "string", "enum": ["coin", "point"] },
-                "dry_run": { "type": "boolean" },
-                "confirm": { "type": "boolean" }
-            },
-            "required": ["position_id", "receive_as"],
-            "additionalProperties": false
-        })),
-        tool("claim_all", "未受取配当をすべてcoinまたはpointで一括受取する（confirm: true必須、dry_run対応）", json!({
-            "type": "object",
-            "properties": {
-                "receive_as": { "type": "string", "enum": ["coin", "point"] },
-                "dry_run": { "type": "boolean" },
-                "confirm": { "type": "boolean" }
-            },
-            "required": ["receive_as"],
-            "additionalProperties": false
-        })),
-        tool("redeem_gift", "ポイントをギフトへ交換する（confirm: true必須、dry_run対応）", json!({
-            "type": "object",
-            "properties": {
-                "gift_item_id": { "type": "string" },
-                "key": { "type": "string" },
-                "dry_run": { "type": "boolean" },
-                "confirm": { "type": "boolean" }
-            },
-            "required": ["gift_item_id"],
-            "additionalProperties": false
-        })),
-        tool("referral_redeem", "紹介コードを適用する（confirm: true必須、dry_run対応）", json!({
-            "type": "object",
-            "properties": {
-                "code": { "type": "string" },
-                "dry_run": { "type": "boolean" },
-                "confirm": { "type": "boolean" }
-            },
-            "required": ["code"],
-            "additionalProperties": false
-        })),
-        tool("profile_update", "プロフィール（性別・年齢・職業・興味テーマ）を更新する（confirm: true必須、dry_run対応）", json!({
-            "type": "object",
-            "properties": {
-                "gender": { "type": "string", "enum": ["male", "female", "unspecified"] },
-                "age": { "type": "integer", "minimum": 10, "maximum": 99 },
-                "occupation": { "type": "string", "enum": ["employee", "student", "homemaker", "freelancer", "part_timer", "other"] },
-                "interests": {
-                    "type": "array",
-                    "items": { "type": "string", "enum": ["sports", "politics_economy", "lifestyle", "entertainment", "celebrity", "anime_game"] }
+        tool(
+            "doctor",
+            "設定・状態ファイル・API到達性・認証境界を診断する（状態変更なし）",
+            json!({
+                "type": "object", "properties": {}, "additionalProperties": false
+            }),
+        ),
+        tool(
+            "config_get",
+            "アプリの運用パラメータ（minAmount/maxAmount/minExchangeAmount等）を取得する",
+            json!({
+                "type": "object", "properties": {}, "additionalProperties": false
+            }),
+        ),
+        tool(
+            "how_to_play_get",
+            "遊び方・ボーナス・交換条件を取得する",
+            json!({
+                "type": "object", "properties": {}, "additionalProperties": false
+            }),
+        ),
+        tool(
+            "me_get",
+            "アカウント状態・残高・交換条件・プッシュ設定を取得する（要認証）",
+            json!({
+                "type": "object", "properties": {}, "additionalProperties": false
+            }),
+        ),
+        tool(
+            "questions_list",
+            "タブ・サブカテゴリ・並び順を指定してお題一覧を取得する",
+            json!({
+                "type": "object",
+                "properties": {
+                    "tab": { "type": "string", "description": "home-tabs の key（例: recommended, new, trending, soccer, baseball）" },
+                    "subcategory": { "type": "string", "description": "open-subcategories の key（例: npb, mlb, j1）" },
+                    "sort": { "type": "string", "enum": ["recommended", "volume", "published", "closes", "contested"] },
+                    "cursor": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
                 },
-                "dry_run": { "type": "boolean" },
-                "confirm": { "type": "boolean" }
-            },
-            "additionalProperties": false
-        })),
-        tool("profile_update_name", "表示名を更新する（confirm: true必須、dry_run対応）", json!({
-            "type": "object",
-            "properties": {
-                "name": { "type": "string" },
-                "dry_run": { "type": "boolean" },
-                "confirm": { "type": "boolean" }
-            },
-            "required": ["name"],
-            "additionalProperties": false
-        })),
-        tool("onboarding_complete", "オンボーディング完了を送信する（confirm: true必須、dry_run対応）", json!({
-            "type": "object",
-            "properties": {
-                "dry_run": { "type": "boolean" },
-                "confirm": { "type": "boolean" }
-            },
-            "additionalProperties": false
-        })),
-        tool("phone_start", "SMS認証コードを送信する（confirm: true必須、dry_run対応）", json!({
-            "type": "object",
-            "properties": {
-                "phone_number": { "type": "string" },
-                "dry_run": { "type": "boolean" },
-                "confirm": { "type": "boolean" }
-            },
-            "required": ["phone_number"],
-            "additionalProperties": false
-        })),
-        tool("phone_check", "SMS認証コードを検証する（confirm: true必須、dry_run対応）", json!({
-            "type": "object",
-            "properties": {
-                "phone_number": { "type": "string" },
-                "code": { "type": "string" },
-                "dry_run": { "type": "boolean" },
-                "confirm": { "type": "boolean" }
-            },
-            "required": ["phone_number", "code"],
-            "additionalProperties": false
-        })),
-        tool("notifications_read", "通知を既読にする（confirm: true必須、dry_run対応）", json!({
-            "type": "object",
-            "properties": {
-                "all": { "type": "boolean" },
-                "ids": { "type": "array", "items": { "type": "string" } },
-                "dry_run": { "type": "boolean" },
-                "confirm": { "type": "boolean" }
-            },
-            "additionalProperties": false
-        })),
-        tool("push_enabled", "プッシュ通知の有効・無効を切り替える（confirm: true必須、dry_run対応）", json!({
-            "type": "object",
-            "properties": {
-                "enabled": { "type": "boolean" },
-                "dry_run": { "type": "boolean" },
-                "confirm": { "type": "boolean" }
-            },
-            "required": ["enabled"],
-            "additionalProperties": false
-        })),
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "question_get",
+            "お題ID(UUID)を指定して詳細・オッズ・自分のポジションを取得する",
+            json!({
+                "type": "object",
+                "properties": { "question_id": { "type": "string" } },
+                "required": ["question_id"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "question_history_get",
+            "お題の予想推移履歴を取得する",
+            json!({
+                "type": "object",
+                "properties": {
+                    "question_id": { "type": "string" },
+                    "range": { "type": "string", "enum": ["1h", "6h", "1d", "1w", "all"] }
+                },
+                "required": ["question_id"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "home_tabs_get",
+            "ホームのタブ・カテゴリ一覧を取得する",
+            json!({
+                "type": "object", "properties": {}, "additionalProperties": false
+            }),
+        ),
+        tool(
+            "open_subcategories_get",
+            "受付中のお題があるサブカテゴリ一覧を取得する",
+            json!({
+                "type": "object", "properties": {}, "additionalProperties": false
+            }),
+        ),
+        tool(
+            "featured_questions_get",
+            "注目のお題一覧を取得する",
+            json!({
+                "type": "object", "properties": {}, "additionalProperties": false
+            }),
+        ),
+        tool(
+            "predictions_list",
+            "自分の参加中・結果確定済み予想一覧を取得する（要認証）",
+            json!({
+                "type": "object", "properties": {}, "additionalProperties": false
+            }),
+        ),
+        tool(
+            "history_list",
+            "ポイント・コイン台帳履歴を取得する（要認証）",
+            json!({
+                "type": "object", "properties": {}, "additionalProperties": false
+            }),
+        ),
+        tool(
+            "bonus_status",
+            "デイリーログインボーナスの受取状況を取得する（要認証）",
+            json!({
+                "type": "object", "properties": {}, "additionalProperties": false
+            }),
+        ),
+        tool(
+            "missions_list",
+            "デイリーミッション進捗を取得する（要認証）",
+            json!({
+                "type": "object",
+                "properties": { "one_time": { "type": "boolean" } },
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "gifts_list",
+            "交換可能なギフト一覧を取得する",
+            json!({
+                "type": "object", "properties": {}, "additionalProperties": false
+            }),
+        ),
+        tool(
+            "exchanges_list",
+            "コイン交換履歴を取得する（要認証）",
+            json!({
+                "type": "object", "properties": {}, "additionalProperties": false
+            }),
+        ),
+        tool(
+            "exchanges_limits",
+            "交換上限（月間・日間）の消化状況を取得する（要認証）",
+            json!({
+                "type": "object", "properties": {}, "additionalProperties": false
+            }),
+        ),
+        tool(
+            "exchange_code_get",
+            "発行済み交換のギフトURL/コードを取得する（要認証）",
+            json!({
+                "type": "object",
+                "properties": { "exchange_id": { "type": "string" } },
+                "required": ["exchange_id"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "referral_status",
+            "友達紹介コードと紹介状況を取得する（要認証）",
+            json!({
+                "type": "object", "properties": {}, "additionalProperties": false
+            }),
+        ),
+        tool(
+            "notifications_list",
+            "お知らせ・通知一覧を取得する（要認証）",
+            json!({
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+                    "before": { "type": "string", "description": "nextCursor の UUID" }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "offerwall_link",
+            "オファーウォール遷移リンクを取得する（案件達成は外部依存のため取得のみ・要認証）",
+            json!({
+                "type": "object",
+                "properties": { "provider": { "type": "string", "enum": ["default", "skyflag"] } },
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "hakone_get",
+            "新春大学駅伝キャンペーンのお題・自分の予想を取得する",
+            json!({
+                "type": "object", "properties": {}, "additionalProperties": false
+            }),
+        ),
+        tool(
+            "auth_status",
+            "ローカルセッションの有無・件数・長さ（値は非表示）と任意でリモート検証結果を返す",
+            json!({
+                "type": "object",
+                "properties": { "verify_remote": { "type": "boolean" } },
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "auth_logout",
+            "サーバーへサインアウトを送りローカル状態を削除する（confirm: true必須、dry_run対応）",
+            json!({
+                "type": "object",
+                "properties": {
+                    "dry_run": { "type": "boolean" },
+                    "confirm": { "type": "boolean" }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "bonus_claim",
+            "デイリーログインボーナスを受け取る（confirm: true必須、dry_run対応）",
+            json!({
+                "type": "object",
+                "properties": {
+                    "dry_run": { "type": "boolean" },
+                    "confirm": { "type": "boolean" }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "bet_place",
+            "お題に新規予想を行う（confirm: true必須、dry_run対応）",
+            json!({
+                "type": "object",
+                "properties": {
+                    "question_id": { "type": "string" },
+                    "outcome_index": { "type": "integer", "minimum": 0 },
+                    "amount": { "type": "integer", "minimum": 1 },
+                    "key": { "type": "string" },
+                    "dry_run": { "type": "boolean" },
+                    "confirm": { "type": "boolean" }
+                },
+                "required": ["question_id", "outcome_index", "amount"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "bet_increase",
+            "既存予想のポイントを増額する（confirm: true必須、dry_run対応）",
+            json!({
+                "type": "object",
+                "properties": {
+                    "prediction_id": { "type": "string" },
+                    "amount": { "type": "integer", "minimum": 1 },
+                    "key": { "type": "string" },
+                    "dry_run": { "type": "boolean" },
+                    "confirm": { "type": "boolean" }
+                },
+                "required": ["prediction_id", "amount"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "bet_cancel",
+            "既存予想を取り消す（confirm: true必須、dry_run対応）",
+            json!({
+                "type": "object",
+                "properties": {
+                    "prediction_id": { "type": "string" },
+                    "dry_run": { "type": "boolean" },
+                    "confirm": { "type": "boolean" }
+                },
+                "required": ["prediction_id"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "claim",
+            "確定済み予想の配当をcoinsまたはpointsで受け取る（confirm: true必須、dry_run対応）",
+            json!({
+                "type": "object",
+                "properties": {
+                    "prediction_id": { "type": "string" },
+                    "receive_as": { "type": "string", "enum": ["points", "coins"] },
+                    "dry_run": { "type": "boolean" },
+                    "confirm": { "type": "boolean" }
+                },
+                "required": ["prediction_id", "receive_as"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "claim_all",
+            "未受取配当をすべてcoinsまたはpointsで一括受取する（confirm: true必須、dry_run対応）",
+            json!({
+                "type": "object",
+                "properties": {
+                    "receive_as": { "type": "string", "enum": ["points", "coins"] },
+                    "dry_run": { "type": "boolean" },
+                    "confirm": { "type": "boolean" }
+                },
+                "required": ["receive_as"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "redeem_gift",
+            "コインをギフトへ交換する（confirm: true必須、dry_run対応）",
+            json!({
+                "type": "object",
+                "properties": {
+                    "gift_item_id": { "type": "string" },
+                    "key": { "type": "string" },
+                    "dry_run": { "type": "boolean" },
+                    "confirm": { "type": "boolean" }
+                },
+                "required": ["gift_item_id"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "referral_redeem",
+            "紹介コードを適用する（confirm: true必須、dry_run対応）",
+            json!({
+                "type": "object",
+                "properties": {
+                    "code": { "type": "string" },
+                    "dry_run": { "type": "boolean" },
+                    "confirm": { "type": "boolean" }
+                },
+                "required": ["code"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "profile_update_name",
+            "表示名を更新する（confirm: true必須、dry_run対応）",
+            json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "dry_run": { "type": "boolean" },
+                    "confirm": { "type": "boolean" }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "phone_start",
+            "SMS認証コードを送信する（confirm: true必須、dry_run対応）",
+            json!({
+                "type": "object",
+                "properties": {
+                    "phone_number": { "type": "string" },
+                    "dry_run": { "type": "boolean" },
+                    "confirm": { "type": "boolean" }
+                },
+                "required": ["phone_number"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "phone_check",
+            "SMS認証コードを検証する（confirm: true必須、dry_run対応）",
+            json!({
+                "type": "object",
+                "properties": {
+                    "phone_number": { "type": "string" },
+                    "code": { "type": "string" },
+                    "dry_run": { "type": "boolean" },
+                    "confirm": { "type": "boolean" }
+                },
+                "required": ["phone_number", "code"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "notifications_read",
+            "通知を既読にする（confirm: true必須、dry_run対応）",
+            json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "ids": { "type": "array", "items": { "type": "string" } },
+                    "dry_run": { "type": "boolean" },
+                    "confirm": { "type": "boolean" }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "push_enabled",
+            "プッシュ通知の有効・無効を切り替える（confirm: true必須、dry_run対応）",
+            json!({
+                "type": "object",
+                "properties": {
+                    "channel": { "type": "string", "enum": ["results", "offers"] },
+                    "enabled": { "type": "boolean" },
+                    "dry_run": { "type": "boolean" },
+                    "confirm": { "type": "boolean" }
+                },
+                "required": ["channel", "enabled"],
+                "additionalProperties": false
+            }),
+        ),
     ]
 }
 

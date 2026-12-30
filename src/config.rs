@@ -1,5 +1,5 @@
 use crate::wire::{
-    AppError, AppResult, DEFAULT_APP_PLATFORM, DEFAULT_BASE_URL, DEFAULT_EXPO_ORIGIN,
+    validate_api_version, AppError, AppResult, API_VERSION, DEFAULT_APP_PLATFORM, DEFAULT_BASE_URL,
     DEFAULT_TIMEOUT_SECS,
 };
 use serde::{Deserialize, Serialize};
@@ -12,13 +12,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const ENV_CONFIG: &str = "MIRAPOI_CONFIG";
 pub const ENV_STATE: &str = "MIRAPOI_STATE";
 pub const ENV_BASE_URL: &str = "MIRAPOI_BASE_URL";
+pub const ENV_API_VERSION: &str = "MIRAPOI_API_VERSION";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FileConfig {
     pub base_url: Option<String>,
     pub timeout_secs: Option<u64>,
     pub app_platform: Option<String>,
-    pub expo_origin: Option<String>,
+    pub api_version: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -28,7 +29,7 @@ pub struct RuntimeConfig {
     pub base_url: String,
     pub timeout_secs: u64,
     pub app_platform: String,
-    pub expo_origin: String,
+    pub api_version: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -149,9 +150,16 @@ pub fn resolve_runtime_config(
     let app_platform = file_cfg
         .app_platform
         .unwrap_or_else(|| DEFAULT_APP_PLATFORM.to_string());
-    let expo_origin = file_cfg
-        .expo_origin
-        .unwrap_or_else(|| DEFAULT_EXPO_ORIGIN.to_string());
+    let raw_api_version = std::env::var(ENV_API_VERSION)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or(file_cfg.api_version)
+        .unwrap_or_else(|| API_VERSION.to_string());
+    let api_version = validate_api_version(&raw_api_version).map_err(|e| {
+        AppError::Config(format!(
+            "api_version の設定が不正です（{ENV_API_VERSION} または config.toml）: {e}"
+        ))
+    })?;
 
     Ok(RuntimeConfig {
         config_path,
@@ -159,7 +167,7 @@ pub fn resolve_runtime_config(
         base_url,
         timeout_secs,
         app_platform,
-        expo_origin,
+        api_version,
     })
 }
 
@@ -312,7 +320,7 @@ mod tests {
             "better-auth.session_token".to_string(),
             "super-secret-value-123".to_string(),
         );
-        st.touch("email-otp");
+        st.touch("cookie-import");
 
         save_state_atomic(&state_file, &st).unwrap();
         let (loaded, exists) = load_state(&state_file).unwrap();
@@ -336,13 +344,14 @@ mod tests {
         let st_file = tmp.path().join("state.json");
         fs::write(
             &cfg_file,
-            "base_url = \"http://127.0.0.1:9999/\"\ntimeout_secs = 12\n",
+            "base_url = \"http://127.0.0.1:9999/\"\ntimeout_secs = 12\napi_version = \"7\"\n",
         )
         .unwrap();
 
         let rt = resolve_runtime_config(Some(&cfg_file), Some(&st_file), None).unwrap();
         assert_eq!(rt.base_url, "http://127.0.0.1:9999");
         assert_eq!(rt.timeout_secs, 12);
+        assert_eq!(rt.api_version, "7");
 
         let rt2 = resolve_runtime_config(
             Some(&cfg_file),

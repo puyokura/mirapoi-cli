@@ -25,14 +25,14 @@ pub fn run_doctor(client: &MirapoiClient) -> AppResult<Value> {
     let http = client.transport();
 
     // 1. Public reachability: GET /api/config
-    let config_check = match http.send_raw(HttpMethod::Get, "/api/config", None, None, false) {
+    let config_check = match http.send_raw(HttpMethod::Get, "/api/config", None, None) {
         Ok(r) => json!({
             "ok": r.status == 200 && r.json.is_some(),
             "status": r.status,
             "content_type": r.content_type,
-            "bet_min": r.json.as_ref().and_then(|v| v.get("betMin")),
-            "bet_max": r.json.as_ref().and_then(|v| v.get("betMax")),
-            "min_redeem": r.json.as_ref().and_then(|v| v.get("minRedeem")),
+            "min_amount": r.json.as_ref().and_then(|v| v.get("minAmount")),
+            "max_amount": r.json.as_ref().and_then(|v| v.get("maxAmount")),
+            "min_exchange_amount": r.json.as_ref().and_then(|v| v.get("minExchangeAmount")),
         }),
         Err(e) => json!({
             "ok": false,
@@ -42,47 +42,40 @@ pub fn run_doctor(client: &MirapoiClient) -> AppResult<Value> {
     };
 
     // 2. Unauthenticated boundary checks:
-    //    - GET /api/me (without cookies -> expects 200 with viewer: null)
+    //    - GET /api/me (without cookies -> expects 401)
     //    - GET /api/predictions (without cookies -> expects 401)
     //    - GET /api/auth/get-session (without cookies -> expects 200 null)
-    let unauth_me = match http.send_raw(HttpMethod::Get, "/api/me", None, None, false) {
+    let unauth_me = match http.send_raw(HttpMethod::Get, "/api/me", None, None) {
         Ok(r) => {
-            let viewer_is_null = r
-                .json
-                .as_ref()
-                .and_then(|v| v.get("viewer"))
-                .map(Value::is_null)
-                .unwrap_or(false);
+            let auth_required = r.status == 401;
             json!({
-                "ok": r.status == 200 && viewer_is_null,
+                "ok": auth_required,
                 "status": r.status,
-                "viewer_is_null": viewer_is_null,
+                "auth_required": auth_required,
             })
         }
         Err(e) => json!({ "ok": false, "error_code": e.code(), "error": e.to_string() }),
     };
 
-    let unauth_predictions =
-        match http.send_raw(HttpMethod::Get, "/api/predictions", None, None, false) {
-            Ok(r) => json!({
-                "ok": r.status == 401,
-                "status": r.status,
-            }),
-            Err(e) => json!({ "ok": false, "error_code": e.code(), "error": e.to_string() }),
-        };
+    let unauth_predictions = match http.send_raw(HttpMethod::Get, "/api/predictions", None, None) {
+        Ok(r) => json!({
+            "ok": r.status == 401,
+            "status": r.status,
+        }),
+        Err(e) => json!({ "ok": false, "error_code": e.code(), "error": e.to_string() }),
+    };
 
-    let unauth_session =
-        match http.send_raw(HttpMethod::Get, "/api/auth/get-session", None, None, true) {
-            Ok(r) => {
-                let is_null = r.json.as_ref().map(Value::is_null).unwrap_or(false);
-                json!({
-                    "ok": r.status == 200 && is_null,
-                    "status": r.status,
-                    "session_is_null": is_null,
-                })
-            }
-            Err(e) => json!({ "ok": false, "error_code": e.code(), "error": e.to_string() }),
-        };
+    let unauth_session = match http.send_raw(HttpMethod::Get, "/api/auth/get-session", None, None) {
+        Ok(r) => {
+            let is_null = r.json.as_ref().map(Value::is_null).unwrap_or(false);
+            json!({
+                "ok": r.status == 200 && is_null,
+                "status": r.status,
+                "session_is_null": is_null,
+            })
+        }
+        Err(e) => json!({ "ok": false, "error_code": e.code(), "error": e.to_string() }),
+    };
 
     // 3. Stored session check (read-only, only when cookies exist)
     let stored_session_check = if state.cookies.is_empty() {
@@ -97,15 +90,8 @@ pub fn run_doctor(client: &MirapoiClient) -> AppResult<Value> {
             "/api/auth/get-session",
             None,
             Some(&state.cookies),
-            true,
         );
-        let me = http.send_raw(
-            HttpMethod::Get,
-            "/api/me",
-            None,
-            Some(&state.cookies),
-            false,
-        );
+        let me = http.send_raw(HttpMethod::Get, "/api/me", None, Some(&state.cookies));
         match (sess, me) {
             (Ok(sr), Ok(mr)) => {
                 let sess_active =
@@ -158,6 +144,7 @@ pub fn run_doctor(client: &MirapoiClient) -> AppResult<Value> {
             "base_url": cfg.base_url,
             "timeout_secs": cfg.timeout_secs,
             "app_platform": cfg.app_platform,
+            "api_version": cfg.api_version,
         },
         "state": {
             "path": cfg.state_path.display().to_string(),

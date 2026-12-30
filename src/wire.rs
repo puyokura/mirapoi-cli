@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use uuid::Uuid;
 
@@ -7,24 +7,12 @@ pub const DEFAULT_BASE_URL: &str = "https://mirapoi.jp";
 pub const DEFAULT_TIMEOUT_SECS: u64 = 20;
 pub const APP_PLATFORM_HEADER: &str = "x-app-platform";
 pub const DEFAULT_APP_PLATFORM: &str = "android";
-pub const EXPO_ORIGIN_HEADER: &str = "expo-origin";
-pub const DEFAULT_EXPO_ORIGIN: &str = "mirapoi://";
 
 /// 全 API 共通の版数ゲート。
 /// サーバーは `x-app-platform` が付いた要求に対して `x-api-version` を要求する。
 /// 未指定または 5 以下は 426（アプリを終了して、開き直してください。）を返し、6 以上で通る（実測）。
 pub const API_VERSION_HEADER: &str = "x-api-version";
 pub const API_VERSION: &str = "6";
-
-/// お題系 API の版数ゲート。
-/// `/api/questions*` には `x-question-api-version: 2` も送る。
-pub const QUESTION_API_VERSION_HEADER: &str = "x-question-api-version";
-pub const QUESTION_API_VERSION: &str = "2";
-
-/// お題系エンドポイントかどうか。版数ヘッダを付ける対象を限定する。
-pub fn is_question_route(path: &str) -> bool {
-    path.starts_with("/api/questions")
-}
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_IO_OR_CONFIG: i32 = 1;
@@ -34,39 +22,29 @@ pub const EXIT_API_ERROR: i32 = 4;
 pub const EXIT_NOT_SENT_RETRYABLE: i32 = 5;
 pub const EXIT_OUTCOME_UNKNOWN: i32 = 6;
 
-pub const QUESTION_CATEGORIES: &[&str] = &[
-    "baseball",
-    "soccer",
-    "basketball",
-    "crypto",
-    "weather",
-    "market",
-    "other",
-];
+pub const DEFAULT_QUESTION_TAB: &str = "recommended";
+pub const DEFAULT_QUESTION_SORT: &str = "recommended";
+pub const QUESTION_SORTS: &[&str] = &["recommended", "volume", "published", "closes", "contested"];
+pub const QUESTION_HISTORY_RANGES: &[&str] = &["1h", "6h", "1d", "1w", "all"];
 
-pub const QUESTION_STATUSES: &[&str] = &["open", "settled"];
+pub const CURRENCIES: &[&str] = &["points", "coins"];
+pub const PUSH_PREFERENCE_CHANNELS: &[&str] = &["results", "offers"];
 
-pub const GENDERS: &[&str] = &["male", "female", "unspecified"];
+pub const REFERRAL_CODE_LENGTH: usize = 8;
 
-pub const OCCUPATIONS: &[&str] = &[
-    "employee",
-    "student",
-    "homemaker",
-    "freelancer",
-    "part_timer",
-    "other",
-];
-
-pub const INTERESTS: &[&str] = &[
-    "sports",
-    "politics_economy",
-    "lifestyle",
-    "entertainment",
-    "celebrity",
-    "anime_game",
-];
-
-pub const CURRENCIES: &[&str] = &["coin", "point"];
+pub fn validate_api_version(value: &str) -> AppResult<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 3
+        || !trimmed.chars().all(|c| c.is_ascii_digit())
+        || trimmed == "0"
+    {
+        return Err(AppError::Validation(
+            "api_version は 1〜3 桁の正の整数で指定してください".to_string(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
 
 #[derive(Debug, Clone)]
 pub enum AppError {
@@ -296,25 +274,24 @@ pub type AppResult<T> = Result<T, AppError>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BetPlaceRequest {
+pub struct PredictionPlaceRequest {
     pub question_id: String,
-    pub option_index: u32,
-    pub stake: u64,
+    pub outcome_index: u32,
+    pub amount: u64,
     pub key: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BetUpdateRequest {
-    pub option_index: u32,
-    pub stake: u64,
+pub struct PredictionIncreaseRequest {
+    pub amount: u64,
     pub key: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClaimRequest {
-    pub position_id: String,
+    pub prediction_id: String,
     pub receive_as: String,
 }
 
@@ -336,18 +313,6 @@ pub struct ReferralRedeemRequest {
     pub code: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct ProfileUpdateRequest {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub gender: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub age: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub occupation: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub interests: Option<Vec<String>>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PhoneStartRequest {
@@ -364,45 +329,20 @@ pub struct PhoneCheckRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum MarkNotificationsReadRequest {
-    All { all: bool },
+    Id { id: String },
     Ids { ids: Vec<String> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SetPushEnabledRequest {
-    pub enabled: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SendOtpRequest {
-    pub email: String,
-    #[serde(rename = "type")]
-    pub otp_type: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct VerifyOtpRequest {
-    pub email: String,
-    pub otp: String,
-    pub name: String,
+#[serde(untagged)]
+pub enum PushPreferenceRequest {
+    Results { results: bool },
+    Offers { offers: bool },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateUserNameRequest {
     pub name: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RequestEmailChangeRequest {
-    pub new_email: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ConfirmEmailChangeRequest {
-    pub new_email: String,
-    pub otp: String,
 }
 
 pub fn new_idempotency_key() -> String {
@@ -416,34 +356,6 @@ pub fn validate_uuid(label: &str, value: &str) -> AppResult<String> {
         .map_err(|_| {
             AppError::Validation(format!("{label} は UUID 形式で指定してください: {trimmed}"))
         })
-}
-
-pub fn validate_email(value: &str) -> AppResult<String> {
-    let trimmed = value.trim();
-    let mut parts = trimmed.split('@');
-    let local = parts.next().unwrap_or("");
-    let domain = parts.next().unwrap_or("");
-    let extra = parts.next();
-    if local.is_empty()
-        || domain.is_empty()
-        || extra.is_some()
-        || !domain.contains('.')
-        || trimmed.chars().any(char::is_whitespace)
-    {
-        return Err(AppError::Validation(
-            "メールアドレスの形式で入力してください".to_string(),
-        ));
-    }
-    Ok(trimmed.to_string())
-}
-
-pub fn default_name_from_email(email: &str) -> String {
-    let local = email.split('@').next().unwrap_or("").trim();
-    if local.is_empty() {
-        "user".to_string()
-    } else {
-        local.chars().take(30).collect()
-    }
 }
 
 pub fn validate_display_name(value: &str) -> AppResult<String> {
@@ -465,45 +377,81 @@ pub fn validate_display_name(value: &str) -> AppResult<String> {
     Ok(trimmed.to_string())
 }
 
-pub fn validate_question_status(value: &str) -> AppResult<String> {
-    if QUESTION_STATUSES.contains(&value) {
+fn validate_safe_segment(label: &str, value: &str) -> AppResult<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::Validation(format!("{label} を指定してください")));
+    }
+    if trimmed.len() > 100
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    {
+        return Err(AppError::Validation(format!(
+            "{label} は英数字・_・- で指定してください: {trimmed}"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn validate_question_tab(value: &str) -> AppResult<String> {
+    validate_safe_segment("tab", value)
+}
+
+pub fn validate_question_subcategory(value: &str) -> AppResult<String> {
+    validate_safe_segment("subcategory", value)
+}
+
+pub fn validate_question_sort(value: &str) -> AppResult<String> {
+    if QUESTION_SORTS.contains(&value) {
         Ok(value.to_string())
     } else {
         Err(AppError::Validation(format!(
-            "status は {} のいずれかを指定してください",
-            QUESTION_STATUSES.join(" / ")
+            "sort は {} のいずれかを指定してください",
+            QUESTION_SORTS.join(" / ")
         )))
     }
 }
 
-pub fn validate_question_category(value: &str) -> AppResult<String> {
-    if QUESTION_CATEGORIES.contains(&value) {
+pub fn validate_question_history_range(value: &str) -> AppResult<String> {
+    if QUESTION_HISTORY_RANGES.contains(&value) {
         Ok(value.to_string())
     } else {
         Err(AppError::Validation(format!(
-            "category は {} のいずれかを指定してください",
-            QUESTION_CATEGORIES.join(" / ")
+            "range は {} のいずれかを指定してください",
+            QUESTION_HISTORY_RANGES.join(" / ")
         )))
     }
 }
 
-pub fn validate_currency(value: &str) -> AppResult<String> {
-    if CURRENCIES.contains(&value) {
-        Ok(value.to_string())
-    } else {
-        Err(AppError::Validation(
-            "receive-as は coin または point を指定してください".to_string(),
-        ))
-    }
-}
-
-pub fn validate_stake(stake: u64) -> AppResult<u64> {
-    if stake == 0 {
+pub fn validate_question_limit(limit: u32) -> AppResult<u32> {
+    if !(1..=100).contains(&limit) {
         return Err(AppError::Validation(
-            "stake は 1 以上の整数で指定してください".to_string(),
+            "limit は 1〜100 の整数で指定してください".to_string(),
         ));
     }
-    Ok(stake)
+    Ok(limit)
+}
+
+/// 新 API は `points` / `coins` を使う。旧 CLI の単数形も受け付けて正規化する。
+pub fn validate_currency(value: &str) -> AppResult<String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "coins" | "coin" => Ok("coins".to_string()),
+        "points" | "point" => Ok("points".to_string()),
+        other => Err(AppError::Validation(format!(
+            "receive-as は {} のいずれかを指定してください: {other}",
+            CURRENCIES.join(" / ")
+        ))),
+    }
+}
+
+pub fn validate_amount(amount: u64) -> AppResult<u64> {
+    if amount == 0 {
+        return Err(AppError::Validation(
+            "amount は 1 以上の整数で指定してください".to_string(),
+        ));
+    }
+    Ok(amount)
 }
 
 pub fn validate_gift_item_id(value: &str) -> AppResult<String> {
@@ -518,16 +466,28 @@ pub fn validate_gift_item_id(value: &str) -> AppResult<String> {
 
 pub fn validate_referral_code(value: &str) -> AppResult<String> {
     let normalized = value.trim().to_ascii_uppercase();
-    if normalized.is_empty()
+    if normalized.len() != REFERRAL_CODE_LENGTH
         || !normalized
             .chars()
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
     {
-        return Err(AppError::Validation(
-            "紹介コードは英数字で指定してください".to_string(),
-        ));
+        return Err(AppError::Validation(format!(
+            "紹介コードは英大文字・数字の {REFERRAL_CODE_LENGTH} 文字で指定してください"
+        )));
     }
     Ok(normalized)
+}
+
+pub fn validate_push_preference_channel(value: &str) -> AppResult<String> {
+    let trimmed = value.trim().to_ascii_lowercase();
+    if PUSH_PREFERENCE_CHANNELS.contains(&trimmed.as_str()) {
+        Ok(trimmed)
+    } else {
+        Err(AppError::Validation(format!(
+            "channel は {} のいずれかを指定してください",
+            PUSH_PREFERENCE_CHANNELS.join(" / ")
+        )))
+    }
 }
 
 fn to_half_width_digits(input: &str) -> String {
@@ -579,65 +539,6 @@ pub fn normalize_six_digit_code(label: &str, input: &str) -> AppResult<String> {
     Ok(cleaned)
 }
 
-pub fn validate_profile_update(req: &ProfileUpdateRequest) -> AppResult<()> {
-    if req.gender.is_none()
-        && req.age.is_none()
-        && req.occupation.is_none()
-        && req.interests.is_none()
-    {
-        return Err(AppError::Validation(
-            "gender / age / occupation / interests のいずれかを 1 つ以上指定してください"
-                .to_string(),
-        ));
-    }
-    if let Some(g) = &req.gender {
-        if !GENDERS.contains(&g.as_str()) {
-            return Err(AppError::Validation(format!(
-                "gender は {} のいずれかを指定してください",
-                GENDERS.join(" / ")
-            )));
-        }
-    }
-    if let Some(age) = req.age {
-        if !(10..=99).contains(&age) {
-            return Err(AppError::Validation(
-                "age は 10 以上 99 以下の整数で指定してください".to_string(),
-            ));
-        }
-    }
-    if let Some(occ) = &req.occupation {
-        if !OCCUPATIONS.contains(&occ.as_str()) {
-            return Err(AppError::Validation(format!(
-                "occupation は {} のいずれかを指定してください",
-                OCCUPATIONS.join(" / ")
-            )));
-        }
-    }
-    if let Some(list) = &req.interests {
-        if list.is_empty() || list.len() > INTERESTS.len() {
-            return Err(AppError::Validation(format!(
-                "interests は 1〜{} 個で指定してください",
-                INTERESTS.len()
-            )));
-        }
-        let mut seen = HashSet::new();
-        for item in list {
-            if !INTERESTS.contains(&item.as_str()) {
-                return Err(AppError::Validation(format!(
-                    "interests の値 '{item}' が不正です（候補: {}）",
-                    INTERESTS.join(", ")
-                )));
-            }
-            if !seen.insert(item.as_str()) {
-                return Err(AppError::Validation(
-                    "interests に重複があります".to_string(),
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
 pub fn validate_notification_limit(limit: u32) -> AppResult<u32> {
     if !(1..=100).contains(&limit) {
         return Err(AppError::Validation(
@@ -672,16 +573,25 @@ pub fn encode_uri_component(input: &str) -> String {
 }
 
 pub fn build_questions_path(
-    status: &str,
-    category: Option<&str>,
+    tab: Option<&str>,
+    subcategory: Option<&str>,
+    sort: Option<&str>,
     cursor: Option<&str>,
+    limit: Option<u32>,
 ) -> AppResult<String> {
-    let status = validate_question_status(status)?;
-    let mut params = vec![format!("status={}", encode_uri_component(&status))];
-    if let Some(cat) = category {
-        if cat != "all" {
-            let cat = validate_question_category(cat)?;
-            params.push(format!("category={}", encode_uri_component(&cat)));
+    let tab = validate_question_tab(tab.unwrap_or(DEFAULT_QUESTION_TAB))?;
+    let mut params = vec![format!("tab={}", encode_uri_component(&tab))];
+    if let Some(sub) = subcategory {
+        let trimmed = sub.trim();
+        if !trimmed.is_empty() {
+            let sub = validate_question_subcategory(trimmed)?;
+            params.push(format!("subcategory={}", encode_uri_component(&sub)));
+        }
+    }
+    if let Some(sort) = sort {
+        let valid = validate_question_sort(sort)?;
+        if valid != DEFAULT_QUESTION_SORT {
+            params.push(format!("sort={}", encode_uri_component(&valid)));
         }
     }
     if let Some(cur) = cursor {
@@ -690,7 +600,43 @@ pub fn build_questions_path(
             params.push(format!("cursor={}", encode_uri_component(trimmed)));
         }
     }
+    if let Some(limit) = limit {
+        let limit = validate_question_limit(limit)?;
+        params.push(format!("limit={limit}"));
+    }
     Ok(format!("/api/questions?{}", params.join("&")))
+}
+
+pub fn build_question_history_path(id: &str, range: Option<&str>) -> AppResult<String> {
+    let id = validate_uuid("question_id", id)?;
+    let range = match range {
+        Some(r) => validate_question_history_range(r)?,
+        None => "1d".to_string(),
+    };
+    Ok(format!(
+        "/api/questions/{id}/history?range={}",
+        encode_uri_component(&range)
+    ))
+}
+
+pub fn build_notifications_path(limit: Option<u32>, before: Option<&str>) -> AppResult<String> {
+    let mut params = Vec::new();
+    if let Some(limit) = limit {
+        let valid = validate_notification_limit(limit)?;
+        params.push(format!("limit={valid}"));
+    }
+    if let Some(before) = before {
+        let trimmed = before.trim();
+        if !trimmed.is_empty() {
+            let valid_before = validate_uuid("before", trimmed)?;
+            params.push(format!("before={}", encode_uri_component(&valid_before)));
+        }
+    }
+    if params.is_empty() {
+        Ok("/api/notifications".to_string())
+    } else {
+        Ok(format!("/api/notifications?{}", params.join("&")))
+    }
 }
 
 /// Parse a raw Cookie header string (e.g. `Cookie: a=1; b=2` or `a=1; b=2`) into a map.
@@ -807,22 +753,19 @@ mod tests {
     }
 
     #[test]
-    fn profile_update_validation_enforces_at_least_one_field() {
-        let empty = ProfileUpdateRequest::default();
-        assert!(validate_profile_update(&empty).is_err());
+    fn currency_normalization_accepts_new_plural_and_old_singular() {
+        assert_eq!(validate_currency("coins").unwrap(), "coins");
+        assert_eq!(validate_currency("coin").unwrap(), "coins");
+        assert_eq!(validate_currency("points").unwrap(), "points");
+        assert_eq!(validate_currency("point").unwrap(), "points");
+        assert!(validate_currency("yen").is_err());
+    }
 
-        let valid = ProfileUpdateRequest {
-            age: Some(25),
-            interests: Some(vec!["sports".to_string(), "anime_game".to_string()]),
-            ..Default::default()
-        };
-        assert!(validate_profile_update(&valid).is_ok());
-
-        let dup = ProfileUpdateRequest {
-            interests: Some(vec!["sports".to_string(), "sports".to_string()]),
-            ..Default::default()
-        };
-        assert!(validate_profile_update(&dup).is_err());
+    #[test]
+    fn referral_code_requires_eight_alphanumeric_chars() {
+        assert_eq!(validate_referral_code("abcd1234").unwrap(), "ABCD1234");
+        assert!(validate_referral_code("abcd123").is_err());
+        assert!(validate_referral_code("abcd-123").is_err());
     }
 
     #[test]
@@ -843,13 +786,55 @@ mod tests {
     }
 
     #[test]
-    fn questions_path_omits_all_category() {
-        let p = build_questions_path("open", Some("all"), None).unwrap();
-        assert_eq!(p, "/api/questions?status=open");
-        let p2 = build_questions_path("settled", Some("soccer"), Some("abc+1")).unwrap();
+    fn questions_path_uses_new_tab_subcategory_sort_cursor_limit() {
+        let p = build_questions_path(None, None, None, None, None).unwrap();
+        assert_eq!(p, "/api/questions?tab=recommended");
+        let p2 = build_questions_path(
+            Some("baseball"),
+            Some("npb"),
+            Some("volume"),
+            Some("abc+1"),
+            Some(20),
+        )
+        .unwrap();
         assert_eq!(
             p2,
-            "/api/questions?status=settled&category=soccer&cursor=abc%2B1"
+            "/api/questions?tab=baseball&subcategory=npb&sort=volume&cursor=abc%2B1&limit=20"
         );
+        let p3 = build_questions_path(Some("new"), None, Some("recommended"), None, None).unwrap();
+        assert_eq!(p3, "/api/questions?tab=new");
+        assert!(build_questions_path(None, None, Some("invalid"), None, None).is_err());
+    }
+
+    #[test]
+    fn question_history_and_notifications_paths() {
+        let id = "11111111-1111-4111-8111-111111111111";
+        assert_eq!(
+            build_question_history_path(id, Some("1w")).unwrap(),
+            format!("/api/questions/{id}/history?range=1w")
+        );
+        assert!(build_question_history_path(id, Some("2d")).is_err());
+        assert!(build_question_history_path("not-a-uuid", None).is_err());
+
+        assert_eq!(
+            build_notifications_path(Some(20), None).unwrap(),
+            "/api/notifications?limit=20"
+        );
+        assert_eq!(
+            build_notifications_path(None, Some(id)).unwrap(),
+            format!("/api/notifications?before={id}")
+        );
+        assert!(build_notifications_path(None, Some("bad")).is_err());
+    }
+
+    #[test]
+    fn api_version_validation_accepts_positive_integers_only() {
+        assert_eq!(validate_api_version("6").unwrap(), "6");
+        assert_eq!(validate_api_version(" 12 ").unwrap(), "12");
+        assert!(validate_api_version("").is_err());
+        assert!(validate_api_version("0").is_err());
+        assert!(validate_api_version("-1").is_err());
+        assert!(validate_api_version("6\r\nX-Test: 1").is_err());
+        assert!(validate_api_version("abcd").is_err());
     }
 }

@@ -3,6 +3,36 @@
 このプロジェクトの変更履歴は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) と
 [Semantic Versioning](https://semver.org/lang/ja/) に従います。
 
+## [0.1.5] - 2026-12-30
+
+### 変更点
+
+- Android アプリ 1.0.20（versionCode 23、Hermes HBC v99）の静的解析結果に合わせ、API 呼び出しを更新しました。共通版数ヘッダ `x-api-version: 6` は継続し、アプリ 1.0.20 が送らなくなった `x-question-api-version` と `expo-origin` の送信を廃止しました。
+- `questions` のクエリを `tab` / `subcategory` / `sort` / `cursor` / `limit` に変更しました。`sort` は `recommended` / `volume` / `published` / `closes` / `contested`、`tab` は `home-tabs` のキーを指定します。旧 `--status` / `--category` は廃止しました。
+- ギフト交換 API を `/api/redemptions*` から `/api/exchanges*` へ移行しました。CLI は `exchanges` / `exchanges-limits` / `exchange-code` を追加し、旧 `redemptions` / `redemptions-cap` / `redemption-code` を別名として残しました。ギフト一覧の必要コストは `coinCost`、交換履歴は `giftName` / `coinAmount` になりました。
+- 予想系 API を `/api/bets*` から `/api/predictions*` へ移行しました。新規予想は `POST /api/predictions`（`questionId` / `outcomeIndex` / `amount` / `key`）、増額は `POST /api/predictions/:id/increase`（`amount` / `key`）、取消は `DELETE /api/predictions/:id` です。CLI は `bet increase` を追加し、`bet update` を廃止しました。
+- 配当受取は `positionId` から `predictionId` に変わり、通貨は `points` / `coins` になりました。CLI は `--prediction-id` を追加し、旧 `--position-id` と旧 `coin` / `point` 表記も正規化して受け付けます。
+- 紹介コード適用先を `/api/referral/apply` に変更しました。紹介コードは英大文字・数字の 8 文字で検証します。
+- 通知の既読 API は `{id}` または `{ids}` のみになり、`all` は廃止しました。CLI は `notifications-read --id` / `--ids` に変更し、一覧に `--before <UUID>` を追加しました。
+- プッシュ通知設定はカテゴリ別（`results` / `offers`）の boolean になりました。CLI は `push-enabled --channel results|offers --enabled true|false` に変更しました。
+- `doctor` の config 項目を `minAmount` / `maxAmount` / `minExchangeAmount` に更新し、未認証 `GET /api/me` の期待応答を 200 `viewer: null` から 401 に変更しました。
+- `x-api-version` の値を `config.toml` の `api_version` または環境変数 `MIRAPOI_API_VERSION` で上書きできるようにしました（既定: `6`）。`doctor` の設定表示にも `api_version` を追加しました。
+- アプリ 1.0.20 で廃止されたメール OTP ログイン（`auth login-start` / `login-verify`）、メールアドレス変更（`auth email-change-*`）、オンボーディング（`onboarding status` / `complete`）、プロフィール属性更新（`profile update`）を CLI と MCP から削除しました。表示名変更（`profile update-name`）は継続します。
+- MCP ツールの予想・交換・通知・プッシュ関連の引数と名称を新 API に合わせ、廃止ツールを削除しました（合計 37 ツール）。
+
+### 新機能
+
+- お題履歴 `question-history`（`question_history_get`）、ホームタブ `home-tabs`（`home_tabs_get`）、受付中サブカテゴリ `open-subcategories`（`open_subcategories_get`）、注目のお題 `featured-questions`（`featured_questions_get`）、新春大学駅伝キャンペーンの読み取り `hakone`（`hakone_get`）を追加しました。
+- `--table` の列をお題（サブカテゴリ・予想数）、ギフト（必要コイン）、予想（`predictionId`・`amount`・`outcomeLabel`）、交換履歴、通知（タイトル・本文）、お題履歴に合わせて更新しました。
+- `questions` / `notifications` に `--limit`（1〜100）と `--before` カーソルを追加しました。
+
+### 注意点
+
+- 現行アプリのログインは Google / Apple のソーシャルログインのみです。CLI の認証は `auth import --stdin` によるセッション Cookie 取り込みを使用してください。
+- `auth import` は取り込んだ Cookie で `GET /api/auth/get-session` と `GET /api/me` を検証してから保存します。Cookie 値は出力しません。
+- 指示のない書き込み操作は実行していません。書き込み系は `--dry-run`、`yes` 完全一致確認（CLI）、`confirm: true`（MCP）とモックサーバー結合テストで検証しています。
+- Hermes 解析は静的解析のみで、仮想 Android 上での動的解析は行っていません。
+
 ## [0.1.4] - 2026-12-30
 
 ### 変更点

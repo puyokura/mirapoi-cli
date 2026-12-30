@@ -33,9 +33,9 @@ struct MockServer {
     records: Arc<Mutex<Vec<RecordedReq>>>,
     stop: Arc<AtomicBool>,
     delay_config_ms: Arc<AtomicUsize>,
-    drop_after_post_bets: Arc<AtomicBool>,
-    /// true にすると、お題系は版数ヘッダが常に不正として 426 を返す。
-    strict_question_version: Arc<AtomicBool>,
+    drop_after_post_predictions: Arc<AtomicBool>,
+    /// true にすると、お題系は常に 426 を返す。
+    force_upgrade: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<()>>,
 }
 
@@ -44,26 +44,25 @@ impl MockServer {
         Self::start_inner(false)
     }
 
-    /// お題系の版数ヘッダを常に不正扱いにして 426 を返すサーバー。
-    fn start_strict_question_version() -> Self {
+    fn start_force_upgrade() -> Self {
         Self::start_inner(true)
     }
 
-    fn start_inner(strict_question_version: bool) -> Self {
+    fn start_inner(force_upgrade: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
         listener.set_nonblocking(true).expect("set nonblocking");
         let addr = listener.local_addr().unwrap();
         let records = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let delay_config_ms = Arc::new(AtomicUsize::new(0));
-        let drop_after_post_bets = Arc::new(AtomicBool::new(false));
-        let strict = Arc::new(AtomicBool::new(strict_question_version));
+        let drop_after_post_predictions = Arc::new(AtomicBool::new(false));
+        let force_upgrade = Arc::new(AtomicBool::new(force_upgrade));
 
         let rec_c = Arc::clone(&records);
         let stop_c = Arc::clone(&stop);
         let delay_c = Arc::clone(&delay_config_ms);
-        let drop_c = Arc::clone(&drop_after_post_bets);
-        let strict_c = Arc::clone(&strict);
+        let drop_c = Arc::clone(&drop_after_post_predictions);
+        let force_c = Arc::clone(&force_upgrade);
 
         let handle = thread::spawn(move || {
             while !stop_c.load(Ordering::Relaxed) {
@@ -72,8 +71,8 @@ impl MockServer {
                         let rec = Arc::clone(&rec_c);
                         let del = Arc::clone(&delay_c);
                         let drp = Arc::clone(&drop_c);
-                        let st = Arc::clone(&strict_c);
-                        thread::spawn(move || handle_conn(stream, rec, del, drp, st));
+                        let force = Arc::clone(&force_c);
+                        thread::spawn(move || handle_conn(stream, rec, del, drp, force));
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5));
@@ -88,8 +87,8 @@ impl MockServer {
             records,
             stop,
             delay_config_ms,
-            drop_after_post_bets,
-            strict_question_version: strict,
+            drop_after_post_predictions,
+            force_upgrade,
             handle: Some(handle),
         }
     }
@@ -102,8 +101,7 @@ impl MockServer {
 
 impl Drop for MockServer {
     fn drop(&mut self) {
-        // 厳格モードのフラグも所有し続けることを明示（未読フィールド警告を避ける）
-        self.strict_question_version.store(true, Ordering::Relaxed);
+        self.force_upgrade.store(true, Ordering::Relaxed);
         self.stop.store(true, Ordering::Relaxed);
         if let Some(h) = self.handle.take() {
             let _ = h.join();
@@ -111,12 +109,27 @@ impl Drop for MockServer {
     }
 }
 
+fn question_item() -> Value {
+    json!({
+        "id": SAMPLE_UUID_1,
+        "title": "非常に長い日本語のお題タイトルでも省略されず完全表示されることを検証する",
+        "rule": {"source": null, "conditions": [], "exceptions": []},
+        "category": "baseball",
+        "subcategory": "npb",
+        "outcomes": [{"label": "讀賣ジャイアンツ"}, {"label": "阪神タイガース"}],
+        "status": "open",
+        "closesAt": "2026-11-28T19:00:00.000Z",
+        "predictionCount": 42,
+        "estimatedOdds": [1.8, 2.1]
+    })
+}
+
 fn handle_conn(
     mut stream: TcpStream,
     records: Arc<Mutex<Vec<RecordedReq>>>,
     delay_config_ms: Arc<AtomicUsize>,
-    drop_after_post_bets: Arc<AtomicBool>,
-    strict_question_version: Arc<AtomicBool>,
+    drop_after_post_predictions: Arc<AtomicBool>,
+    force_upgrade: Arc<AtomicBool>,
 ) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -167,7 +180,10 @@ fn handle_conn(
         body: body.clone(),
     });
 
-    if method == "POST" && path == "/api/bets" && drop_after_post_bets.load(Ordering::Relaxed) {
+    if method == "POST"
+        && path == "/api/predictions"
+        && drop_after_post_predictions.load(Ordering::Relaxed)
+    {
         // Simulate abrupt drop after server received mutating request
         drop(stream);
         return;
@@ -185,7 +201,8 @@ fn handle_conn(
         }
     }
 
-    let (status, extra_headers, resp_body) = match (method.as_str(), path.as_str()) {
+    let (status, extra_headers, resp_body): (&str, Vec<String>, String) =
+        match (method.as_str(), path.as_str()) {
         // 全 API は x-api-version: 6 を要求する（実サーバーの版数ゲートと同じ）。
         (_, p)
             if p.starts_with("/api/")
@@ -197,18 +214,26 @@ fn handle_conn(
                 json!({"message": "アプリを終了して、開き直してください。"}).to_string(),
             )
         }
+        ("GET", p)
+            if p.starts_with("/api/questions")
+                && force_upgrade.load(Ordering::Relaxed) =>
+        {
+            (
+                "426 Upgrade Required",
+                vec![],
+                json!({"message": "アプリを終了して、開き直してください。"}).to_string(),
+            )
+        }
         ("GET", "/api/config") => (
             "200 OK",
             vec![],
             json!({
-                "betMin": 10,
-                "betMax": 5000,
-                "floorMin": 1,
-                "minRedeem": 300,
+                "minAmount": 10,
+                "maxAmount": 5000,
+                "minExchangeAmount": 300,
                 "referralEnabled": true,
                 "referralBonus": 400,
-                "socialProviders": ["google", "apple"],
-                "allowAdminBet": true
+                "socialProviders": ["google", "apple"]
             })
             .to_string(),
         ),
@@ -218,10 +243,9 @@ fn handle_conn(
             json!({
                 "signupBonus": 100,
                 "loginBonus": 1,
-                "floorMin": 1,
-                "redeemCondition": {
-                    "minRedeemPt": 300,
-                    "minRedeemYen": 300,
+                "exchangeCondition": {
+                    "minCoins": 300,
+                    "minYen": 300,
                     "phoneVerificationRequired": true
                 }
             })
@@ -234,28 +258,28 @@ fn handle_conn(
                     vec![],
                     json!({
                         "viewer": {
-                            "id": "user-1",
+                            "userId": "user-1",
                             "name": "テスト太郎",
-                            "coin": 1200,
-                            "point": 450
+                            "email": "user@example.com",
+                            "points": 450,
+                            "coins": 1200,
+                            "createdAt": "2026-01-01T00:00:00.000Z",
+                            "nextExpiry": {"amount": 100, "expiresAt": "2027-01-01T00:00:00.000Z"},
+                            "phoneVerified": true,
+                            "phoneNumberMasked": "090****5678",
+                            "referralCodeApplicable": true
                         },
-                        "redeemCondition": { "minRedeemPt": 300 },
+                        "exchangeCondition": {"minCoins": 300, "minYen": 300, "phoneVerificationRequired": true},
                         "unreadNotifications": 2,
-                        "pushEnabled": true
+                        "pushPreferences": {"results": true, "offers": null}
                     })
                     .to_string(),
                 )
             } else {
                 (
-                    "200 OK",
+                    "401 Unauthorized",
                     vec![],
-                    json!({
-                        "viewer": null,
-                        "redeemCondition": null,
-                        "unreadNotifications": null,
-                        "pushEnabled": null
-                    })
-                    .to_string(),
+                    json!({"message": "ログインが必要です"}).to_string(),
                 )
             }
         }
@@ -270,17 +294,6 @@ fn handle_conn(
                 ("200 OK", vec![], "null".to_string())
             }
         }
-        ("POST", "/api/auth/email-otp/send-verification-otp") => {
-            ("200 OK", vec![], json!({"success": true}).to_string())
-        }
-        ("POST", "/api/auth/sign-in/email-otp") => (
-            "200 OK",
-            vec![format!(
-                "Set-Cookie: {}; Path=/; HttpOnly; Secure",
-                valid_session_cookie()
-            )],
-            json!({"user": {"id": "user-1"}}).to_string(),
-        ),
         ("POST", "/api/auth/sign-out") => ("200 OK", vec![], json!({"success": true}).to_string()),
         ("POST", "/api/auth/update-user") => {
             if authed {
@@ -293,107 +306,107 @@ fn handle_conn(
                 )
             }
         }
-        ("POST", "/api/auth/email-otp/request-email-change")
-        | ("POST", "/api/auth/email-otp/change-email") => {
-            if authed {
-                ("200 OK", vec![], json!({"status": true}).to_string())
-            } else {
-                (
-                    "401 Unauthorized",
-                    vec![],
-                    json!({"message": "Unauthorized"}).to_string(),
-                )
-            }
-        }
-        ("GET", p) if p.starts_with("/api/questions?") => {
-            // サーバーはネイティブ要求に対して版数ヘッダを要求する。
-            // strict モードでは常に 426 を返し、CLI の診断出力を検証する。
-            let has_qv = headers
-                .get("x-question-api-version")
-                .map(|v| v == "2")
-                .unwrap_or(false);
-            if strict_question_version.load(Ordering::Relaxed) || !has_qv {
-                (
-                    "426 Upgrade Required",
-                    vec![],
-                    json!({"message": "アプリを終了して、開き直してください。"}).to_string(),
-                )
-            } else {
-                (
-                    "200 OK",
-                    vec![],
-                    json!({
-                        "items": [{
-                            "id": SAMPLE_UUID_1,
-                            "title": "非常に長い日本語のお題タイトルでも省略されず完全表示されることを検証する",
-                            "category": "soccer",
-                            "status": "open",
-                            "closesAt": "2026-11-28T19:00:00.000Z",
-                            "participants": 42
-                        }],
-                        "nextCursor": "cursor-next-1",
-                        "serverNow": "2026-11-27T15:00:00.000Z",
-                        "myOptionIndexes": {}
-                    })
+        ("GET", "/api/home-tabs") => (
+            "200 OK",
+            vec![],
+            json!({
+                "tabs": [
+                    {"key": "recommended", "label": "おすすめ", "kind": "feed", "showFeatured": true},
+                    {"key": "new", "label": "新着", "kind": "feed", "showFeatured": false},
+                    {"key": "baseball", "label": "野球", "kind": "category", "showFeatured": false}
+                ],
+                "categories": [{"key": "baseball", "label": "野球"}]
+            })
+            .to_string(),
+        ),
+        ("GET", "/api/open-subcategories") => (
+            "200 OK",
+            vec![],
+            json!({"items": [{"category": "baseball", "key": "npb", "label": "NPB"}]}).to_string(),
+        ),
+        ("GET", "/api/featured-questions") => (
+            "200 OK",
+            vec![],
+            json!({
+                "items": [question_item()],
+                "serverNow": "2026-11-27T15:00:00.000Z",
+                "myOutcomeIndexes": {SAMPLE_UUID_1: 0}
+            })
+            .to_string(),
+        ),
+        ("GET", p) if p.starts_with("/api/questions?") => (
+            "200 OK",
+            vec![],
+            json!({
+                "items": [question_item()],
+                "nextCursor": "cursor-next-1",
+                "serverNow": "2026-11-27T15:00:00.000Z",
+                "myOutcomeIndexes": {SAMPLE_UUID_1: 0}
+            })
+            .to_string(),
+        ),
+        ("GET", p)
+            if p.starts_with("/api/questions/") && p.contains("/history?") =>
+        {
+            (
+                "200 OK",
+                vec![],
+                json!({"points": [{"at": "2026-11-27T14:00:00.000Z", "poolShares": [0.4, 0.6]}]})
                     .to_string(),
-                )
-            }
+            )
         }
-        ("GET", p) if p == format!("/api/questions/{SAMPLE_UUID_1}") => {
-            let has_qv = headers
-                .get("x-question-api-version")
-                .map(|v| v == "2")
-                .unwrap_or(false);
-            if strict_question_version.load(Ordering::Relaxed) || !has_qv {
-                (
-                    "426 Upgrade Required",
-                    vec![],
-                    json!({"message": "アプリを終了して、開き直してください。"}).to_string(),
-                )
-            } else {
-                (
-                    "200 OK",
-                    vec![],
-                    json!({
-                        "question": { "id": SAMPLE_UUID_1, "title": "テストお題" },
-                        "myPosition": null,
-                        "rakeBps": 0,
-                        "ptClaimRateBps": 1000
-                    })
-                    .to_string(),
-                )
-            }
-        }
+        ("GET", p) if p == format!("/api/questions/{SAMPLE_UUID_1}") => (
+            "200 OK",
+            vec![],
+            json!({
+                "question": question_item(),
+                "resolutionBasis": null,
+                "clarifications": [],
+                "myPrediction": null,
+                "coinClaimRateBps": 1000
+            })
+            .to_string(),
+        ),
         ("GET", "/api/gifts") => (
             "200 OK",
             vec![],
             json!({
                 "items": [{
                     "id": "digital-gift-300",
-                    "name": "選べるデジタルギフト 300円分",
-                    "pointCost": 300,
+                    "name": "選べるデジルギフト 300円分",
+                    "coinCost": 300,
                     "faceValueYen": 300
                 }]
             })
             .to_string(),
         ),
-        ("GET", "/api/predictions")
-        | ("GET", "/api/ledger-history")
-        | ("GET", "/api/bonus/daily")
-        | ("GET", "/api/missions/daily?oneTime=1")
-        | ("GET", "/api/missions/daily")
-        | ("GET", "/api/redemptions")
-        | ("GET", "/api/redemptions/monthly-cap")
-        | ("GET", "/api/referral")
-        | ("GET", "/api/notifications")
-        | ("GET", "/api/notifications?limit=20")
-        | ("GET", "/api/offerwall/link")
-        | ("GET", "/api/offerwall/skyflag/link") => {
+        ("GET", "/api/hakone") => (
+            "200 OK",
+            vec![],
+            json!({
+                "race": {"name": "第103回東京箱根間往復大学駅伝競走", "schools": []},
+                "entryLimit": 1,
+                "entries": [],
+                "period": "open",
+                "serverNow": "2026-11-27T15:00:00.000Z"
+            })
+            .to_string(),
+        ),
+        ("GET", "/api/predictions") => {
             if authed {
                 (
                     "200 OK",
                     vec![],
-                    json!({"ok": true, "path": path, "items": [], "predictions": []}).to_string(),
+                    json!({
+                        "predictions": [],
+                        "winRate": {"won": 0, "total": 0},
+                        "predictionsTotal": 0,
+                        "resolvedTotal": 0,
+                        "maxWonPayout": 0,
+                        "unclaimed": {"count": 0, "totalPayout": 0, "totalCoins": 0},
+                        "serverNow": "2026-11-27T15:00:00.000Z"
+                    })
+                    .to_string(),
                 )
             } else {
                 (
@@ -403,17 +416,35 @@ fn handle_conn(
                 )
             }
         }
-        // 実サーバーでは /api/onboarding* が JSON を提供せず、存在しないパスと同じ 406 を返す
-        ("GET", p) | ("POST", p)
-            if p.starts_with("/api/onboarding") || p.starts_with("/api/me/onboarding") =>
+        ("GET", p)
+            if matches!(
+                p,
+                "/api/ledger-history"
+                    | "/api/bonus/daily"
+                    | "/api/missions/daily?oneTime=1"
+                    | "/api/missions/daily"
+                    | "/api/exchanges"
+                    | "/api/exchanges/limits"
+                    | "/api/referral"
+            ) || p.starts_with("/api/notifications")
+                || p == "/api/offerwall/link"
+                || p == "/api/offerwall/skyflag/link" =>
         {
-            (
-                "406 Not Acceptable",
-                vec![],
-                json!({"error": "Only HTML requests are supported here"}).to_string(),
-            )
+            if authed {
+                (
+                    "200 OK",
+                    vec![],
+                    json!({"ok": true, "path": path, "items": []}).to_string(),
+                )
+            } else {
+                (
+                    "401 Unauthorized",
+                    vec![],
+                    json!({"message": "ログインが必要です"}).to_string(),
+                )
+            }
         }
-        ("GET", p) if p.starts_with("/api/redemptions/") && p.ends_with("/gift-code") => {
+        ("GET", p) if p.starts_with("/api/exchanges/") && p.ends_with("/gift-code") => {
             if authed {
                 (
                     "200 OK",
@@ -429,13 +460,11 @@ fn handle_conn(
             }
         }
         ("POST", "/api/bonus/daily")
-        | ("POST", "/api/bets")
+        | ("POST", "/api/predictions")
         | ("POST", "/api/claims")
         | ("POST", "/api/claims/all")
-        | ("POST", "/api/redemptions")
-        | ("POST", "/api/referral/redeem")
-        | ("PATCH", "/api/me/profile")
-        | ("POST", "/api/me/onboarding/complete")
+        | ("POST", "/api/exchanges")
+        | ("POST", "/api/referral/apply")
         | ("POST", "/api/me/phone/start")
         | ("POST", "/api/me/phone/check")
         | ("POST", "/api/notifications/read")
@@ -454,7 +483,22 @@ fn handle_conn(
                 )
             }
         }
-        ("PATCH", p) | ("DELETE", p) if p.starts_with("/api/bets/") => {
+        ("POST", p) if p.starts_with("/api/predictions/") && p.ends_with("/increase") => {
+            if authed {
+                (
+                    "200 OK",
+                    vec![],
+                    json!({"ok": true, "method": method, "path": path, "echo": serde_json::from_str::<Value>(&body).unwrap_or(Value::Null)}).to_string(),
+                )
+            } else {
+                (
+                    "401 Unauthorized",
+                    vec![],
+                    json!({"message": "ログインが必要です"}).to_string(),
+                )
+            }
+        }
+        ("DELETE", p) if p.starts_with("/api/predictions/") => {
             if authed {
                 (
                     "200 OK",
@@ -470,9 +514,9 @@ fn handle_conn(
             }
         }
         _ => (
-            "406 Not Acceptable",
+            "404 Not Found",
             vec![],
-            json!({"error": "Only HTML requests are supported here"}).to_string(),
+            json!({"message": "リソースが見つかりません"}).to_string(),
         ),
     };
 
@@ -533,16 +577,24 @@ fn cli_public_reads_headers_table_and_doctor() {
     assert_eq!(out_v.status.code(), Some(0));
     let out_h = run_cli(&tmp, &srv.base_url, &["help"], None);
     assert_eq!(out_h.status.code(), Some(0));
+    let help = String::from_utf8_lossy(&out_h.stdout);
+    assert!(help.contains("bet increase"));
+    assert!(help.contains("exchanges"));
+    assert!(help.contains("question-history"));
+    assert!(!help.contains("login-verify"));
+    assert!(!help.contains("onboarding"));
     let out_b = run_cli(&tmp, &srv.base_url, &["config", "--bogus"], None);
     assert_eq!(out_b.status.code(), Some(2));
 
-    // config JSON
+    // config JSON (new 1.0.20 fields)
     let out_cfg = run_cli(&tmp, &srv.base_url, &["config"], None);
     assert_eq!(out_cfg.status.code(), Some(0));
     let v: Value = serde_json::from_slice(&out_cfg.stdout).unwrap();
-    assert_eq!(v["betMin"], 10);
+    assert_eq!(v["minAmount"], 10);
+    assert_eq!(v["maxAmount"], 5000);
+    assert_eq!(v["minExchangeAmount"], 300);
 
-    // Verify required headers sent
+    // Verify required headers sent and removed headers absent
     let recs = srv.take_records();
     assert_eq!(recs.len(), 1);
     assert_eq!(
@@ -557,17 +609,23 @@ fn cli_public_reads_headers_table_and_doctor() {
         recs[0].headers.get("accept").map(String::as_str),
         Some("application/json")
     );
+    assert!(!recs[0].headers.contains_key("x-question-api-version"));
+    assert!(!recs[0].headers.contains_key("expo-origin"));
 
-    // questions --table (CJK full display, no truncation)
+    // questions --table with new query params (CJK full display, no truncation)
     let out_q = run_cli(
         &tmp,
         &srv.base_url,
         &[
             "questions",
-            "--status",
-            "open",
-            "--category",
-            "soccer",
+            "--tab",
+            "baseball",
+            "--subcategory",
+            "npb",
+            "--sort",
+            "volume",
+            "--limit",
+            "20",
             "--table",
         ],
         None,
@@ -576,30 +634,101 @@ fn cli_public_reads_headers_table_and_doctor() {
     let table_txt = String::from_utf8_lossy(&out_q.stdout);
     assert!(table_txt
         .contains("非常に長い日本語のお題タイトルでも省略されず完全表示されることを検証する"));
+    assert!(table_txt.contains("予想数"));
+    assert!(table_txt.contains("サブカテゴリ"));
     assert!(!table_txt.contains("..."));
+    let recs = srv.take_records();
+    assert_eq!(recs.len(), 1);
+    assert_eq!(
+        recs[0].path,
+        "/api/questions?tab=baseball&subcategory=npb&sort=volume&limit=20"
+    );
+    assert!(!recs[0].headers.contains_key("x-question-api-version"));
+
+    // New read endpoints
+    for sub in [
+        &["question", SAMPLE_UUID_1][..],
+        &["question-history", SAMPLE_UUID_1, "--range", "1w"][..],
+        &["home-tabs"][..],
+        &["open-subcategories"][..],
+        &["featured-questions"][..],
+        &["hakone"][..],
+        &["gifts", "--table"][..],
+    ] {
+        let out = run_cli(&tmp, &srv.base_url, sub, None);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "failed {:?}: stderr={}",
+            sub,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let recs = srv.take_records();
+    assert!(recs
+        .iter()
+        .any(|r| r.path == format!("/api/questions/{SAMPLE_UUID_1}/history?range=1w")));
+    let gift_out = run_cli(&tmp, &srv.base_url, &["gifts", "--table"], None);
+    assert!(String::from_utf8_lossy(&gift_out.stdout).contains("必要コイン"));
 
     // doctor
+    let _ = srv.take_records();
     let out_doc = run_cli(&tmp, &srv.base_url, &["doctor"], None);
     assert_eq!(out_doc.status.code(), Some(0));
     let doc: Value = serde_json::from_slice(&out_doc.stdout).unwrap();
     assert_eq!(doc["ok"], true);
     assert_eq!(doc["checks"]["public_config"]["status"], 200);
-    assert_eq!(doc["checks"]["unauth_me_boundary"]["viewer_is_null"], true);
+    assert_eq!(doc["checks"]["public_config"]["min_amount"], 10);
+    assert_eq!(doc["checks"]["public_config"]["max_amount"], 5000);
+    assert_eq!(doc["checks"]["public_config"]["min_exchange_amount"], 300);
+    assert_eq!(doc["checks"]["unauth_me_boundary"]["status"], 401);
+    assert_eq!(doc["checks"]["unauth_me_boundary"]["auth_required"], true);
     assert_eq!(doc["checks"]["unauth_predictions_boundary"]["status"], 401);
     assert_eq!(
         doc["checks"]["unauth_session_boundary"]["session_is_null"],
         true
     );
+
+    // Removed options are rejected by the CLI
+    for sub in [
+        &["questions", "--status", "open"][..],
+        &["onboarding", "status"][..],
+        &["auth", "login-start", "--email", "user@example.com"][..],
+        &["profile", "update", "--gender", "male"][..],
+        &[
+            "bet",
+            "update",
+            SAMPLE_UUID_1,
+            "--option",
+            "1",
+            "--stake",
+            "50",
+        ][..],
+        &["notifications-read", "--all"][..],
+        &["push-enabled", "--enabled", "false"][..],
+    ] {
+        let out = run_cli(&tmp, &srv.base_url, sub, None);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "removed command should be validation error {:?}",
+            sub
+        );
+        let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(err["code"], "VALIDATION_ERROR");
+    }
 }
 
 #[test]
-fn cli_auth_otp_import_redaction_and_logout() {
+fn cli_auth_import_status_and_authenticated_reads() {
     let srv = MockServer::start();
     let tmp = TempDir::new().unwrap();
 
-    // Unauthenticated read fails with exit 3
+    // Unauthenticated read fails with exit 3 (me is now 401 too)
     let out_unauth = run_cli(&tmp, &srv.base_url, &["predictions"], None);
     assert_eq!(out_unauth.status.code(), Some(3));
+    let out_me_unauth = run_cli(&tmp, &srv.base_url, &["me"], None);
+    assert_eq!(out_me_unauth.status.code(), Some(3));
 
     // Invalid cookie import rejected (exit 3) and state not saved
     let out_bad_imp = run_cli(
@@ -623,39 +752,16 @@ fn cli_auth_otp_import_redaction_and_logout() {
     let dry_txt = String::from_utf8_lossy(&out_dry_imp.stdout);
     assert!(!dry_txt.contains(SECRET_TOKEN));
 
-    // Native OTP flow: login-start + login-verify
-    let out_start = run_cli(
+    // Valid import saves state and never echoes the secret
+    let out_imp = run_cli(
         &tmp,
         &srv.base_url,
-        &[
-            "auth",
-            "login-start",
-            "--email",
-            "user@example.com",
-            "--yes",
-        ],
-        None,
+        &["auth", "import", "--stdin"],
+        Some(&valid_session_cookie()),
     );
-    assert_eq!(out_start.status.code(), Some(0));
-
-    let out_verify = run_cli(
-        &tmp,
-        &srv.base_url,
-        &[
-            "auth",
-            "login-verify",
-            "--email",
-            "user@example.com",
-            "--otp",
-            "123456",
-            "--yes",
-        ],
-        None,
-    );
-    assert_eq!(out_verify.status.code(), Some(0));
-    let verify_txt = String::from_utf8_lossy(&out_verify.stdout);
-    assert!(!verify_txt.contains(SECRET_TOKEN));
+    assert_eq!(out_imp.status.code(), Some(0));
     assert!(tmp.path().join("state.json").exists());
+    assert!(!String::from_utf8_lossy(&out_imp.stdout).contains(SECRET_TOKEN));
 
     // auth status --verify must not leak cookie value
     let out_st = run_cli(&tmp, &srv.base_url, &["auth", "status", "--verify"], None);
@@ -668,41 +774,94 @@ fn cli_auth_otp_import_redaction_and_logout() {
 
     // Authenticated reads work
     for sub in [
+        &["me"][..],
         &["predictions"][..],
         &["history"][..],
         &["bonus", "status"][..],
         &["missions"][..],
+        &["exchanges"][..],
+        &["exchanges-limits"][..],
+        &["exchange-code", SAMPLE_UUID_1][..],
         &["redemptions"][..],
         &["redemptions-cap"][..],
-        &["redemption-code", "red-1"][..],
+        &["redemption-code", SAMPLE_UUID_1][..],
         &["referral", "status"][..],
         &["notifications", "--limit", "20"][..],
+        &["notifications", "--before", SAMPLE_UUID_2][..],
         &["offerwall", "--provider", "skyflag"][..],
+        &["offerwall"][..],
+        &["hakone"][..],
     ] {
         let out = run_cli(&tmp, &srv.base_url, sub, None);
-        assert_eq!(out.status.code(), Some(0), "failed subcommand: {:?}", sub);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "failed subcommand: {:?}, stderr={}",
+            sub,
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
+    let recs = srv.take_records();
+    assert!(recs.iter().any(|r| r.path == "/api/exchanges"));
+    assert!(recs.iter().any(|r| r.path == "/api/exchanges/limits"));
+    assert!(recs
+        .iter()
+        .any(|r| r.path == format!("/api/exchanges/{SAMPLE_UUID_1}/gift-code")));
+    assert!(recs.iter().any(|r| r.path == "/api/notifications?limit=20"));
+    assert!(recs
+        .iter()
+        .any(|r| r.path == format!("/api/notifications?before={SAMPLE_UUID_2}")));
 
-    // onboarding status は実サーバーに JSON 経路が無いため 4 で失敗し、
-    // ROUTE_MISMATCH（認証切れと誤解しやすい）ではなく JSON_ROUTE_UNAVAILABLE を返す
-    let out_onb = run_cli(&tmp, &srv.base_url, &["onboarding", "status"], None);
-    assert_eq!(out_onb.status.code(), Some(4));
-    let onb_err: Value = serde_json::from_slice(&out_onb.stderr).unwrap();
-    assert_eq!(onb_err["code"], "JSON_ROUTE_UNAVAILABLE");
-    assert_eq!(onb_err["status"], 406);
-    assert_eq!(onb_err["retryable"], false);
-    assert_eq!(
-        onb_err["endpoint"], "GET /api/onboarding/first-bet",
-        "対象エンドポイントが分かる"
+    // Removed OTP auth command is rejected without touching network
+    let _ = srv.take_records();
+    let out_otp = run_cli(
+        &tmp,
+        &srv.base_url,
+        &[
+            "auth",
+            "login-verify",
+            "--email",
+            "user@example.com",
+            "--otp",
+            "123456",
+        ],
+        None,
     );
-    assert_eq!(
-        onb_err["response"]["error"], "Only HTML requests are supported here",
-        "応答全文が残る"
+    assert_eq!(out_otp.status.code(), Some(2));
+    let otp_err: Value = serde_json::from_slice(&out_otp.stderr).unwrap();
+    assert_eq!(otp_err["code"], "VALIDATION_ERROR");
+    assert!(srv.take_records().is_empty());
+    let alias_place = run_cli(
+        &tmp,
+        &srv.base_url,
+        &[
+            "bet",
+            "place",
+            "--question-id",
+            SAMPLE_UUID_1,
+            "--option",
+            "1",
+            "--stake",
+            "50",
+            "--dry-run",
+        ],
+        None,
     );
-    assert!(
-        onb_err["hints"].as_array().map(|a| a.len()).unwrap_or(0) > 0,
-        "必要な案内が入る"
+    assert_eq!(alias_place.status.code(), Some(0));
+    let alias_place_json: Value = serde_json::from_slice(&alias_place.stdout).unwrap();
+    assert_eq!(alias_place_json["body"]["outcomeIndex"], 1);
+    assert_eq!(alias_place_json["body"]["amount"], 50);
+    let alias_apply = run_cli(
+        &tmp,
+        &srv.base_url,
+        &["referral", "apply", "--code", "abcd1234", "--dry-run"],
+        None,
     );
+    assert_eq!(alias_apply.status.code(), Some(0));
+    let alias_apply_json: Value = serde_json::from_slice(&alias_apply.stdout).unwrap();
+    assert_eq!(alias_apply_json["path"], "/api/referral/apply");
+    assert_eq!(alias_apply_json["body"]["code"], "ABCD1234");
+    assert!(srv.take_records().is_empty());
 
     // Logout removes state
     let out_lo = run_cli(&tmp, &srv.base_url, &["auth", "logout", "--yes"], None);
@@ -734,15 +893,19 @@ fn cli_mutations_confirmation_dry_run_and_exit_code_separation() {
             "place",
             "--question-id",
             SAMPLE_UUID_1,
-            "--option",
+            "--outcome",
             "0",
-            "--stake",
+            "--amount",
             "100",
             "--dry-run",
         ],
         None,
     );
     assert_eq!(dry.status.code(), Some(0));
+    let dry_json: Value = serde_json::from_slice(&dry.stdout).unwrap();
+    assert_eq!(dry_json["path"], "/api/predictions");
+    assert_eq!(dry_json["body"]["outcomeIndex"], 0);
+    assert_eq!(dry_json["body"]["amount"], 100);
     assert!(srv.take_records().is_empty());
 
     // 2. Non-exact confirmation (`y`) aborts with exit 2 and sends nothing
@@ -760,15 +923,16 @@ fn cli_mutations_confirmation_dry_run_and_exit_code_separation() {
 
     // 4. All other mutation endpoints with --yes + strict JSON body verification
     let _ = srv.take_records();
+    let notification_ids = format!("{SAMPLE_UUID_1},{SAMPLE_UUID_2}");
     let mutations: Vec<Vec<&str>> = vec![
         vec![
             "bet",
             "place",
             "--question-id",
             SAMPLE_UUID_1,
-            "--option",
+            "--outcome",
             "1",
-            "--stake",
+            "--amount",
             "50",
             "--key",
             SAMPLE_UUID_2,
@@ -776,11 +940,9 @@ fn cli_mutations_confirmation_dry_run_and_exit_code_separation() {
         ],
         vec![
             "bet",
-            "update",
+            "increase",
             SAMPLE_UUID_1,
-            "--option",
-            "0",
-            "--stake",
+            "--amount",
             "100",
             "--key",
             SAMPLE_UUID_2,
@@ -789,13 +951,21 @@ fn cli_mutations_confirmation_dry_run_and_exit_code_separation() {
         vec!["bet", "cancel", SAMPLE_UUID_1, "--yes"],
         vec![
             "claim",
-            "--position-id",
+            "--prediction-id",
             SAMPLE_UUID_1,
             "--receive-as",
-            "point",
+            "points",
             "--yes",
         ],
-        vec!["claim-all", "--receive-as", "coin", "--yes"],
+        vec![
+            "claim",
+            "--position-id",
+            SAMPLE_UUID_2,
+            "--receive-as",
+            "coin",
+            "--yes",
+        ],
+        vec!["claim-all", "--receive-as", "coins", "--yes"],
         vec![
             "redeem",
             "--gift-id",
@@ -805,17 +975,6 @@ fn cli_mutations_confirmation_dry_run_and_exit_code_separation() {
             "--yes",
         ],
         vec!["referral", "redeem", "--code", "abcd1234", "--yes"],
-        vec![
-            "profile",
-            "update",
-            "--gender",
-            "male",
-            "--age",
-            "28",
-            "--interests",
-            "sports,anime_game",
-            "--yes",
-        ],
         vec!["profile", "update-name", "--name", "ミラポイ太郎", "--yes"],
         vec!["phone", "start", "--phone", "090-1234-5678", "--yes"],
         vec![
@@ -827,9 +986,29 @@ fn cli_mutations_confirmation_dry_run_and_exit_code_separation() {
             "654321",
             "--yes",
         ],
-        vec!["notifications-read", "--all", "--yes"],
-        vec!["notifications-read", "--ids", SAMPLE_UUID_1, "--yes"],
-        vec!["push-enabled", "--enabled", "false", "--yes"],
+        vec!["notifications-read", "--id", SAMPLE_UUID_1, "--yes"],
+        vec![
+            "notifications-read",
+            "--ids",
+            notification_ids.as_str(),
+            "--yes",
+        ],
+        vec![
+            "push-enabled",
+            "--channel",
+            "results",
+            "--enabled",
+            "false",
+            "--yes",
+        ],
+        vec![
+            "push-enabled",
+            "--channel",
+            "offers",
+            "--enabled",
+            "true",
+            "--yes",
+        ],
     ];
     for cmd in &mutations {
         let out = run_cli(&tmp, &srv.base_url, cmd, None);
@@ -842,65 +1021,100 @@ fn cli_mutations_confirmation_dry_run_and_exit_code_separation() {
         );
     }
 
-    // Verify exact wire JSON payloads (no guessed fields, strict omission on profile update)
-    // take_records は取得と同時に記録を空にするため、先にミューテーション分を取得する。
     let mut_recs = srv.take_records();
     assert_eq!(mut_recs.len(), mutations.len());
-    let bet_body: Value = serde_json::from_str(&mut_recs[0].body).unwrap();
-    assert_eq!(
-        bet_body,
-        json!({"questionId": SAMPLE_UUID_1, "optionIndex": 1, "stake": 50, "key": SAMPLE_UUID_2})
-    );
-    let profile_body: Value = serde_json::from_str(&mut_recs[7].body).unwrap();
-    assert!(
-        profile_body.get("occupation").is_none(),
-        "omitted field must not be serialized"
-    );
-    assert_eq!(profile_body["gender"], "male");
-    assert_eq!(profile_body["age"], 28);
-    let phone_body: Value = serde_json::from_str(&mut_recs[9].body).unwrap();
-    assert_eq!(phone_body, json!({"phoneNumber": "09012345678"}));
-
-    // 4c. onboarding complete は実サーバーに経路が無いため、送信せず明示エラーで止まる。
-    //     記録の取得は上のミューテーション検証より後に行う。
-    let _ = srv.take_records();
-    let out_onb_c = run_cli(
-        &tmp,
-        &srv.base_url,
-        &["onboarding", "complete", "--yes"],
-        None,
-    );
-    assert_eq!(out_onb_c.status.code(), Some(4));
-    let onb_c_err: Value = serde_json::from_slice(&out_onb_c.stderr).unwrap();
-    assert_eq!(onb_c_err["code"], "JSON_ROUTE_UNAVAILABLE");
-    assert_eq!(onb_c_err["status"], 406);
-    assert_eq!(onb_c_err["retryable"], false);
-    assert_eq!(onb_c_err["outcome_unknown"], false);
-    assert_eq!(
-        onb_c_err["endpoint"], "POST /api/me/onboarding/complete",
-        "対象エンドポイントが分かる"
-    );
-    assert!(
-        srv.take_records().is_empty(),
-        "存在しない経路へは送信しない"
-    );
-
-    // --dry-run でも成功に見せない（未実測の書き込みを成功扱いにしない）
-    let out_onb_d = run_cli(
-        &tmp,
-        &srv.base_url,
-        &["onboarding", "complete", "--dry-run"],
-        None,
-    );
-    assert_eq!(out_onb_d.status.code(), Some(4));
-    let onb_d_err: Value = serde_json::from_slice(&out_onb_d.stderr).unwrap();
-    assert_eq!(onb_d_err["code"], "JSON_ROUTE_UNAVAILABLE");
+    let expected: Vec<(&str, String, Option<Value>)> = vec![
+        (
+            "POST",
+            "/api/predictions".to_string(),
+            Some(
+                json!({"questionId": SAMPLE_UUID_1, "outcomeIndex": 1, "amount": 50, "key": SAMPLE_UUID_2}),
+            ),
+        ),
+        (
+            "POST",
+            format!("/api/predictions/{SAMPLE_UUID_1}/increase"),
+            Some(json!({"amount": 100, "key": SAMPLE_UUID_2})),
+        ),
+        ("DELETE", format!("/api/predictions/{SAMPLE_UUID_1}"), None),
+        (
+            "POST",
+            "/api/claims".to_string(),
+            Some(json!({"predictionId": SAMPLE_UUID_1, "receiveAs": "points"})),
+        ),
+        (
+            "POST",
+            "/api/claims".to_string(),
+            Some(json!({"predictionId": SAMPLE_UUID_2, "receiveAs": "coins"})),
+        ),
+        (
+            "POST",
+            "/api/claims/all".to_string(),
+            Some(json!({"receiveAs": "coins"})),
+        ),
+        (
+            "POST",
+            "/api/exchanges".to_string(),
+            Some(json!({"giftItemId": "digital-gift-300", "key": SAMPLE_UUID_2})),
+        ),
+        (
+            "POST",
+            "/api/referral/apply".to_string(),
+            Some(json!({"code": "ABCD1234"})),
+        ),
+        (
+            "POST",
+            "/api/auth/update-user".to_string(),
+            Some(json!({"name": "ミラポイ太郎"})),
+        ),
+        (
+            "POST",
+            "/api/me/phone/start".to_string(),
+            Some(json!({"phoneNumber": "09012345678"})),
+        ),
+        (
+            "POST",
+            "/api/me/phone/check".to_string(),
+            Some(json!({"phoneNumber": "09012345678", "code": "654321"})),
+        ),
+        (
+            "POST",
+            "/api/notifications/read".to_string(),
+            Some(json!({"id": SAMPLE_UUID_1})),
+        ),
+        (
+            "POST",
+            "/api/notifications/read".to_string(),
+            Some(json!({"ids": [SAMPLE_UUID_1, SAMPLE_UUID_2]})),
+        ),
+        (
+            "PATCH",
+            "/api/push-tokens".to_string(),
+            Some(json!({"results": false})),
+        ),
+        (
+            "PATCH",
+            "/api/push-tokens".to_string(),
+            Some(json!({"offers": true})),
+        ),
+    ];
+    for (rec, (method, path, body)) in mut_recs.iter().zip(expected.iter()) {
+        assert_eq!(rec.method, *method, "method mismatch for {}", rec.path);
+        assert_eq!(rec.path, *path, "path mismatch");
+        match body {
+            Some(expected_body) => {
+                let actual: Value = serde_json::from_str(&rec.body).unwrap();
+                assert_eq!(&actual, expected_body, "body mismatch for {}", rec.path);
+            }
+            None => assert!(rec.body.is_empty(), "DELETE must have no body"),
+        }
+    }
 
     // 4b. Verify 401 preserves local state file (never deletes state on auth rejection)
     let expired_state_path = tmp.path().join("expired_state.json");
     std::fs::write(
         &expired_state_path,
-        r#"{"cookies":{"better-auth.session_token":"expired_tok"},"auth_method":"email-otp"}"#,
+        r#"{"cookies":{"better-auth.session_token":"expired_tok"},"auth_method":"cookie-import"}"#,
     )
     .unwrap();
     let exp_out = Command::new(BIN)
@@ -919,9 +1133,10 @@ fn cli_mutations_confirmation_dry_run_and_exit_code_separation() {
         "state file must be preserved on 401"
     );
 
-    // 5. Outcome unknown (drop after POST /api/bets) -> exit 6 and NO automatic retry (exactly 1 request)
+    // 5. Outcome unknown (drop after POST /api/predictions) -> exit 6 and NO automatic retry
     let _ = srv.take_records();
-    srv.drop_after_post_bets.store(true, Ordering::Relaxed);
+    srv.drop_after_post_predictions
+        .store(true, Ordering::Relaxed);
     let dropped = run_cli(
         &tmp,
         &srv.base_url,
@@ -930,17 +1145,20 @@ fn cli_mutations_confirmation_dry_run_and_exit_code_separation() {
             "place",
             "--question-id",
             SAMPLE_UUID_1,
-            "--option",
+            "--outcome",
             "0",
-            "--stake",
+            "--amount",
             "10",
             "--yes",
         ],
         None,
     );
     assert_eq!(dropped.status.code(), Some(6));
+    srv.drop_after_post_predictions
+        .store(false, Ordering::Relaxed);
     let drop_recs = srv.take_records();
     assert_eq!(drop_recs.len(), 1, "must never auto-retry mutating request");
+    assert_eq!(drop_recs[0].path, "/api/predictions");
     let drop_err: Value = serde_json::from_slice(&dropped.stderr).unwrap();
     assert_eq!(drop_err["outcome_unknown"], true);
     assert_eq!(drop_err["retryable"], false);
@@ -1010,6 +1228,50 @@ fn mcp_initialize_list_confirm_gate_and_nonblocking_ping() {
     let list_resp: Value = serde_json::from_str(&line).unwrap();
     let tools = list_resp["result"]["tools"].as_array().unwrap();
     assert!(tools.len() >= 30);
+    let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    for expected in [
+        "questions_list",
+        "question_history_get",
+        "home_tabs_get",
+        "open_subcategories_get",
+        "featured_questions_get",
+        "exchanges_list",
+        "exchanges_limits",
+        "exchange_code_get",
+        "hakone_get",
+        "bet_place",
+        "bet_increase",
+        "bet_cancel",
+        "claim",
+        "push_enabled",
+    ] {
+        assert!(names.contains(&expected), "missing MCP tool: {expected}");
+    }
+    for removed in [
+        "auth_login_start",
+        "auth_login_verify",
+        "onboarding_status",
+        "onboarding_complete",
+        "profile_update",
+        "bet_update",
+        "redemptions_list",
+    ] {
+        assert!(
+            !names.contains(&removed),
+            "removed MCP tool still listed: {removed}"
+        );
+    }
+    let questions_tool = tools
+        .iter()
+        .find(|t| t["name"] == "questions_list")
+        .unwrap();
+    let qprops = questions_tool["inputSchema"]["properties"]
+        .as_object()
+        .unwrap();
+    assert!(qprops.contains_key("tab"));
+    assert!(qprops.contains_key("subcategory"));
+    assert!(qprops.contains_key("sort"));
+    assert!(!qprops.contains_key("status"));
 
     // 3. confirm gate on mutating tool (without confirm -> isError: true)
     writeln!(
@@ -1017,7 +1279,7 @@ fn mcp_initialize_list_confirm_gate_and_nonblocking_ping() {
         "{}",
         json!({
             "jsonrpc":"2.0","id":3,"method":"tools/call",
-            "params":{"name":"bet_place","arguments":{"question_id":SAMPLE_UUID_1,"option_index":0,"stake":10}}
+            "params":{"name":"bet_place","arguments":{"question_id":SAMPLE_UUID_1,"outcome_index":0,"amount":10}}
         })
     )
     .unwrap();
@@ -1038,7 +1300,7 @@ fn mcp_initialize_list_confirm_gate_and_nonblocking_ping() {
         "{}",
         json!({
             "jsonrpc":"2.0","id":4,"method":"tools/call",
-            "params":{"name":"bet_place","arguments":{"question_id":SAMPLE_UUID_1,"option_index":0,"stake":10,"dry_run":true}}
+            "params":{"name":"bet_place","arguments":{"question_id":SAMPLE_UUID_1,"outcome_index":0,"amount":10,"dry_run":true}}
         })
     )
     .unwrap();
@@ -1084,68 +1346,39 @@ fn mcp_initialize_list_confirm_gate_and_nonblocking_ping() {
     assert_eq!(status.code(), Some(0));
 }
 
-// ---- Issue #1: questions が 426 で落ちる回帰 ----
-
 #[test]
-fn questions_sends_version_header_and_only_on_question_routes() {
+fn api_version_header_and_426_diagnostics() {
     let srv = MockServer::start();
     let tmp = TempDir::new().unwrap();
 
-    // 1) お題系には版数ヘッダが付く
-    let out_q = run_cli(
-        &tmp,
-        &srv.base_url,
-        &["questions", "--status", "open"],
-        None,
-    );
+    // お題系を含め全 API に x-api-version: 6 が付き、旧お題版数ヘッダは付かない
+    let out_q = run_cli(&tmp, &srv.base_url, &["questions", "--tab", "new"], None);
     assert_eq!(out_q.status.code(), Some(0));
     let recs = srv.take_records();
     assert_eq!(recs.len(), 1);
-    assert_eq!(
-        recs[0]
-            .headers
-            .get("x-question-api-version")
-            .map(String::as_str),
-        Some("2"),
-        "questions には x-question-api-version: 2 が必須"
-    );
+    assert_eq!(recs[0].path, "/api/questions?tab=new");
     assert_eq!(
         recs[0].headers.get("x-api-version").map(String::as_str),
-        Some("6"),
-        "全 API 共通の x-api-version: 6 が必須"
+        Some("6")
     );
+    assert!(!recs[0].headers.contains_key("x-question-api-version"));
+    assert!(!recs[0].headers.contains_key("expo-origin"));
 
-    // 2) お題詳細でも付く
     let out_d = run_cli(&tmp, &srv.base_url, &["question", SAMPLE_UUID_1], None);
     assert_eq!(out_d.status.code(), Some(0));
-    let recs = srv.take_records();
-    assert_eq!(
-        recs[0]
-            .headers
-            .get("x-question-api-version")
-            .map(String::as_str),
-        Some("2")
-    );
 
-    // 3) 他のエンドポイントには付かない（副作用が無いことの確認）
     for sub in [
-        &["me"][..],
         &["config"][..],
-        &["gifts"][..],
         &["how-to-play"][..],
+        &["gifts"][..],
+        &["home-tabs"][..],
     ] {
         let out = run_cli(&tmp, &srv.base_url, sub, None);
         assert_eq!(out.status.code(), Some(0), "failed: {:?}", sub);
     }
     let recs = srv.take_records();
-    assert_eq!(recs.len(), 4);
+    assert_eq!(recs.len(), 5);
     for r in &recs {
-        assert!(
-            !r.headers.contains_key("x-question-api-version"),
-            "お題以外へ版数ヘッダを送ってはいけない: {} {}",
-            r.method,
-            r.path
-        );
         assert_eq!(
             r.headers.get("x-api-version").map(String::as_str),
             Some("6"),
@@ -1153,20 +1386,17 @@ fn questions_sends_version_header_and_only_on_question_routes() {
             r.method,
             r.path
         );
+        assert!(!r.headers.contains_key("x-question-api-version"));
+        assert!(!r.headers.contains_key("expo-origin"));
     }
-}
 
-#[test]
-fn upgrade_required_error_reports_endpoint_body_and_hints() {
-    // サーバーが 426 を返す状態を作り、CLI が診断情報を出すことを確認する。
-    // 版数ヘッダを意図的に壊した応答を返す専用サーバーを立てる。
-    let srv = MockServer::start_strict_question_version();
-    let tmp = TempDir::new().unwrap();
-
+    // 426 diagnostics
+    let upgraded = MockServer::start_force_upgrade();
+    let tmp2 = TempDir::new().unwrap();
     let out = run_cli(
-        &tmp,
-        &srv.base_url,
-        &["questions", "--status", "open"],
+        &tmp2,
+        &upgraded.base_url,
+        &["questions", "--tab", "new"],
         None,
     );
     assert_eq!(out.status.code(), Some(4), "426 は API エラー扱いの exit 4");
@@ -1182,7 +1412,6 @@ fn upgrade_required_error_reports_endpoint_body_and_hints() {
         endpoint.contains("/api/questions"),
         "endpoint に対象パスが入る: {endpoint}"
     );
-
     assert_eq!(
         err["response"]["message"], "アプリを終了して、開き直してください。",
         "応答全文が response に入る"
@@ -1195,10 +1424,6 @@ fn upgrade_required_error_reports_endpoint_body_and_hints() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        joined.contains("x-question-api-version"),
-        "必要手続きのヒントに版数ヘッダ名が入る: {joined}"
-    );
-    assert!(
         joined.contains("x-api-version"),
         "共通版数ヘッダ名がヒントに入る: {joined}"
     );
@@ -1206,11 +1431,36 @@ fn upgrade_required_error_reports_endpoint_body_and_hints() {
         joined.contains("版数ゲート"),
         "認証ではなく版数ゲートだと分かる説明が入る"
     );
-
-    // 人間向けの stderr 表示にも対象とヒントが出る（main の Display 経由）
+    assert!(!joined.contains("x-question-api-version"));
     let stderr_text = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr_text.contains("クライアント更新要求"),
         "stderr の見出し: {stderr_text}"
+    );
+
+    // config.toml の api_version を変えると送信ヘッダも変わる（再ビルド不要の上書き）
+    let tmp_cfg = TempDir::new().unwrap();
+    let cfg_path = tmp_cfg.path().join("config.toml");
+    let state_path = tmp_cfg.path().join("state.json");
+    std::fs::write(&cfg_path, "api_version = \"7\"\n").unwrap();
+    let _ = srv.take_records();
+    let overridden = Command::new(BIN)
+        .arg("--config")
+        .arg(&cfg_path)
+        .arg("--state")
+        .arg(&state_path)
+        .arg("--base-url")
+        .arg(&srv.base_url)
+        .arg("config")
+        .output()
+        .unwrap();
+    assert_eq!(overridden.status.code(), Some(4));
+    let overridden_err: Value = serde_json::from_slice(&overridden.stderr).unwrap();
+    assert_eq!(overridden_err["code"], "CLIENT_UPGRADE_REQUIRED");
+    let recs = srv.take_records();
+    assert_eq!(recs.len(), 1);
+    assert_eq!(
+        recs[0].headers.get("x-api-version").map(String::as_str),
+        Some("7")
     );
 }

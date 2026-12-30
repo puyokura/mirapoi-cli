@@ -3,18 +3,16 @@ use crate::config::{
 };
 use crate::http::{HttpMethod, HttpTransport};
 use crate::wire::{
-    apply_set_cookie, build_questions_path, default_name_from_email, encode_uri_component,
-    new_idempotency_key, normalize_japan_mobile_phone, normalize_six_digit_code,
-    parse_cookie_header_input, validate_currency, validate_display_name, validate_email,
-    validate_gift_item_id, validate_notification_ids, validate_notification_limit,
-    validate_profile_update, validate_referral_code, validate_stake, validate_uuid, AppError,
-    AppResult, BetPlaceRequest, BetUpdateRequest, ClaimAllRequest, ClaimRequest,
-    ConfirmEmailChangeRequest, MarkNotificationsReadRequest, PhoneCheckRequest, PhoneStartRequest,
-    ProfileUpdateRequest, RedeemRequest, ReferralRedeemRequest, RequestEmailChangeRequest,
-    SendOtpRequest, SetPushEnabledRequest, UpdateUserNameRequest, VerifyOtpRequest,
+    apply_set_cookie, build_notifications_path, build_question_history_path, build_questions_path,
+    encode_uri_component, new_idempotency_key, normalize_japan_mobile_phone,
+    normalize_six_digit_code, parse_cookie_header_input, validate_amount, validate_currency,
+    validate_display_name, validate_gift_item_id, validate_notification_ids,
+    validate_push_preference_channel, validate_referral_code, validate_uuid, AppError, AppResult,
+    ClaimAllRequest, ClaimRequest, MarkNotificationsReadRequest, PhoneCheckRequest,
+    PhoneStartRequest, PredictionIncreaseRequest, PredictionPlaceRequest, PushPreferenceRequest,
+    RedeemRequest, ReferralRedeemRequest, UpdateUserNameRequest,
 };
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
 pub struct MirapoiClient {
@@ -28,7 +26,7 @@ impl MirapoiClient {
             config.base_url.clone(),
             config.timeout_secs,
             config.app_platform.clone(),
-            config.expo_origin.clone(),
+            config.api_version.clone(),
         );
         Self { config, http }
     }
@@ -49,7 +47,8 @@ impl MirapoiClient {
         let (state, _) = self.load_session()?;
         if state.cookies.is_empty() {
             return Err(AppError::AuthRequired(
-                "未ログインです。`mirapoi auth login-start` / `login-verify` または `mirapoi auth import --stdin` で認証してください".to_string(),
+                "未ログインです。`mirapoi auth import --stdin` でセッション Cookie を取り込んでください"
+                    .to_string(),
             ));
         }
         Ok(state)
@@ -60,13 +59,12 @@ impl MirapoiClient {
         method: HttpMethod,
         path: &str,
         body: Option<&Value>,
-        is_auth_route: bool,
     ) -> AppResult<Value> {
         let mut state = self.load_required_session()?;
         let before = state.cookies.clone();
-        let res =
-            self.http
-                .request_json(method, path, body, Some(&mut state.cookies), is_auth_route);
+        let res = self
+            .http
+            .request_json(method, path, body, Some(&mut state.cookies));
         match res {
             Ok(val) => {
                 if state.cookies != before && !state.cookies.is_empty() {
@@ -84,20 +82,15 @@ impl MirapoiClient {
         }
     }
 
-    fn optional_authed_get(&self, path: &str, is_auth_route: bool) -> AppResult<Value> {
+    fn optional_authed_get(&self, path: &str) -> AppResult<Value> {
         let (mut state, _) = self.load_session()?;
         if state.cookies.is_empty() {
-            self.http
-                .request_json(HttpMethod::Get, path, None, None, is_auth_route)
+            self.http.request_json(HttpMethod::Get, path, None, None)
         } else {
             let before = state.cookies.clone();
-            let val = self.http.request_json(
-                HttpMethod::Get,
-                path,
-                None,
-                Some(&mut state.cookies),
-                is_auth_route,
-            )?;
+            let val =
+                self.http
+                    .request_json(HttpMethod::Get, path, None, Some(&mut state.cookies))?;
             if state.cookies != before && !state.cookies.is_empty() {
                 let _ = save_state_atomic(&self.config.state_path, &state);
             }
@@ -109,50 +102,73 @@ impl MirapoiClient {
 
     pub fn get_config(&self) -> AppResult<Value> {
         self.http
-            .request_json(HttpMethod::Get, "/api/config", None, None, false)
+            .request_json(HttpMethod::Get, "/api/config", None, None)
     }
 
     pub fn get_how_to_play(&self) -> AppResult<Value> {
         self.http
-            .request_json(HttpMethod::Get, "/api/how-to-play", None, None, false)
+            .request_json(HttpMethod::Get, "/api/how-to-play", None, None)
     }
 
     pub fn get_me(&self) -> AppResult<Value> {
-        self.optional_authed_get("/api/me", false)
+        self.optional_authed_get("/api/me")
     }
 
     pub fn get_questions(
         &self,
-        status: &str,
-        category: Option<&str>,
+        tab: Option<&str>,
+        subcategory: Option<&str>,
+        sort: Option<&str>,
         cursor: Option<&str>,
+        limit: Option<u32>,
     ) -> AppResult<Value> {
-        let path = build_questions_path(status, category, cursor)?;
-        self.optional_authed_get(&path, false)
+        let path = build_questions_path(tab, subcategory, sort, cursor, limit)?;
+        self.optional_authed_get(&path)
     }
 
     pub fn get_question(&self, id: &str) -> AppResult<Value> {
         let valid_id = validate_uuid("question_id", id)?;
         let path = format!("/api/questions/{valid_id}");
-        self.optional_authed_get(&path, false)
+        self.optional_authed_get(&path)
+    }
+
+    pub fn get_question_history(&self, id: &str, range: Option<&str>) -> AppResult<Value> {
+        let path = build_question_history_path(id, range)?;
+        self.optional_authed_get(&path)
+    }
+
+    pub fn get_home_tabs(&self) -> AppResult<Value> {
+        self.optional_authed_get("/api/home-tabs")
+    }
+
+    pub fn get_open_subcategories(&self) -> AppResult<Value> {
+        self.optional_authed_get("/api/open-subcategories")
+    }
+
+    pub fn get_featured_questions(&self) -> AppResult<Value> {
+        self.optional_authed_get("/api/featured-questions")
     }
 
     pub fn get_gifts(&self) -> AppResult<Value> {
-        self.optional_authed_get("/api/gifts", false)
+        self.optional_authed_get("/api/gifts")
+    }
+
+    pub fn get_hakone(&self) -> AppResult<Value> {
+        self.optional_authed_get("/api/hakone")
     }
 
     // ---- Read: Auth Required ----
 
     pub fn get_predictions(&self) -> AppResult<Value> {
-        self.authed_request(HttpMethod::Get, "/api/predictions", None, false)
+        self.authed_request(HttpMethod::Get, "/api/predictions", None)
     }
 
     pub fn get_ledger_history(&self) -> AppResult<Value> {
-        self.authed_request(HttpMethod::Get, "/api/ledger-history", None, false)
+        self.authed_request(HttpMethod::Get, "/api/ledger-history", None)
     }
 
     pub fn get_daily_bonus_status(&self) -> AppResult<Value> {
-        self.authed_request(HttpMethod::Get, "/api/bonus/daily", None, false)
+        self.authed_request(HttpMethod::Get, "/api/bonus/daily", None)
     }
 
     pub fn get_daily_missions(&self, one_time: bool) -> AppResult<Value> {
@@ -161,49 +177,37 @@ impl MirapoiClient {
         } else {
             "/api/missions/daily"
         };
-        self.authed_request(HttpMethod::Get, path, None, false)
+        self.authed_request(HttpMethod::Get, path, None)
     }
 
-    pub fn get_redemptions(&self) -> AppResult<Value> {
-        self.authed_request(HttpMethod::Get, "/api/redemptions", None, false)
+    pub fn get_exchanges(&self) -> AppResult<Value> {
+        self.authed_request(HttpMethod::Get, "/api/exchanges", None)
     }
 
-    pub fn get_redemptions_monthly_cap(&self) -> AppResult<Value> {
-        self.authed_request(HttpMethod::Get, "/api/redemptions/monthly-cap", None, false)
+    pub fn get_exchanges_limits(&self) -> AppResult<Value> {
+        self.authed_request(HttpMethod::Get, "/api/exchanges/limits", None)
     }
 
-    pub fn get_redemption_gift_code(&self, redemption_id: &str) -> AppResult<Value> {
-        let trimmed = redemption_id.trim();
+    pub fn get_exchange_gift_code(&self, exchange_id: &str) -> AppResult<Value> {
+        let trimmed = exchange_id.trim();
         if trimmed.is_empty() {
             return Err(AppError::Validation(
-                "redemption_id を指定してください".to_string(),
+                "exchange_id を指定してください".to_string(),
             ));
         }
-        let path = format!(
-            "/api/redemptions/{}/gift-code",
-            encode_uri_component(trimmed)
-        );
-        self.authed_request(HttpMethod::Get, &path, None, false)
+        let path = format!("/api/exchanges/{}/gift-code", encode_uri_component(trimmed));
+        self.authed_request(HttpMethod::Get, &path, None)
     }
 
     pub fn get_referral(&self) -> AppResult<Value> {
-        self.authed_request(HttpMethod::Get, "/api/referral", None, false)
+        self.authed_request(HttpMethod::Get, "/api/referral", None)
     }
 
-    pub fn get_notifications(&self, limit: Option<u32>) -> AppResult<Value> {
-        let path = match limit {
-            Some(l) => {
-                let valid = validate_notification_limit(l)?;
-                format!("/api/notifications?limit={valid}")
-            }
-            None => "/api/notifications".to_string(),
-        };
-        self.authed_request(HttpMethod::Get, &path, None, false)
+    pub fn get_notifications(&self, limit: Option<u32>, before: Option<&str>) -> AppResult<Value> {
+        let path = build_notifications_path(limit, before)?;
+        self.authed_request(HttpMethod::Get, &path, None)
     }
 
-    pub fn get_onboarding_first_bet(&self) -> AppResult<Value> {
-        self.authed_request(HttpMethod::Get, "/api/onboarding/first-bet", None, false)
-    }
     pub fn get_offerwall_link(&self, provider: &str) -> AppResult<Value> {
         let path = match provider {
             "default" | "gf" => "/api/offerwall/link",
@@ -214,7 +218,7 @@ impl MirapoiClient {
                 )));
             }
         };
-        self.authed_request(HttpMethod::Get, path, None, false)
+        self.authed_request(HttpMethod::Get, path, None)
     }
 
     // ---- Auth ----
@@ -240,15 +244,10 @@ impl MirapoiClient {
                     "/api/auth/get-session",
                     None,
                     Some(&state.cookies),
-                    true,
                 )?;
-                let me_resp = self.http.send_raw(
-                    HttpMethod::Get,
-                    "/api/me",
-                    None,
-                    Some(&state.cookies),
-                    false,
-                )?;
+                let me_resp =
+                    self.http
+                        .send_raw(HttpMethod::Get, "/api/me", None, Some(&state.cookies))?;
                 let session_active = session_resp
                     .json
                     .as_ref()
@@ -273,143 +272,18 @@ impl MirapoiClient {
         Ok(out)
     }
 
-    pub fn auth_login_start(&self, email: &str, dry_run: bool) -> AppResult<Value> {
-        let email = validate_email(email)?;
-        let req = SendOtpRequest {
-            email,
-            otp_type: "sign-in".to_string(),
-        };
-        let body = serde_json::to_value(&req).unwrap();
-        if dry_run {
-            return Ok(dry_run_preview(
-                "POST",
-                "/api/auth/email-otp/send-verification-otp",
-                Some(&body),
-            ));
-        }
-        let resp = self.http.request_json(
-            HttpMethod::Post,
-            "/api/auth/email-otp/send-verification-otp",
-            Some(&body),
-            None,
-            true,
-        )?;
-        Ok(json!({
-            "ok": true,
-            "email": req.email,
-            "response": resp,
-            "next_step": "メールに届いた 6 桁の認証コードで `mirapoi auth login-verify --email <EMAIL> --otp <CODE>` を実行してください"
-        }))
-    }
-
-    pub fn auth_login_verify(
-        &self,
-        email: &str,
-        otp: &str,
-        name: Option<&str>,
-        dry_run: bool,
-    ) -> AppResult<Value> {
-        let email = validate_email(email)?;
-        let otp = normalize_six_digit_code("otp", otp)?;
-        let resolved_name = match name {
-            Some(n) => validate_display_name(n)?,
-            None => default_name_from_email(&email),
-        };
-        let req = VerifyOtpRequest {
-            email,
-            otp,
-            name: resolved_name,
-        };
-        let body = serde_json::to_value(&req).unwrap();
-        if dry_run {
-            let redacted = json!({
-                "email": req.email,
-                "otp": "<redacted:6-digits>",
-                "name": req.name,
-            });
-            return Ok(dry_run_preview(
-                "POST",
-                "/api/auth/sign-in/email-otp",
-                Some(&redacted),
-            ));
-        }
-
-        let resp = self.http.send_raw(
-            HttpMethod::Post,
-            "/api/auth/sign-in/email-otp",
-            Some(&body),
-            None,
-            true,
-        )?;
-        if resp.status == 401 {
-            return Err(AppError::AuthRejected {
-                status: resp.status,
-                message: resp
-                    .json
-                    .as_ref()
-                    .and_then(|v| v.get("message"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("認証に失敗しました")
-                    .to_string(),
-            });
-        }
-        if !(200..300).contains(&resp.status) {
-            return Err(AppError::Api {
-                status: resp.status,
-                message: resp
-                    .json
-                    .as_ref()
-                    .and_then(|v| v.get("message"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("OTP 検証に失敗しました")
-                    .to_string(),
-                body: resp.json,
-            });
-        }
-
-        let mut jar = BTreeMap::new();
-        for sc in &resp.set_cookies {
-            apply_set_cookie(&mut jar, sc);
-        }
-        if jar.is_empty() {
-            return Err(AppError::AuthRejected {
-                status: resp.status,
-                message: "ログイン応答に Set-Cookie が含まれていませんでした".to_string(),
-            });
-        }
-
-        let mut state = SessionState {
-            cookies: jar,
-            auth_method: None,
-            updated_at_unix: None,
-        };
-        state.touch("email-otp");
-        save_state_atomic(&self.config.state_path, &state)?;
-
-        Ok(json!({
-            "ok": true,
-            "saved": true,
-            "state_path": self.config.state_path.display().to_string(),
-            "session": state.summary(true),
-        }))
-    }
-
     pub fn auth_import_cookie(&self, raw_cookie: &str, dry_run: bool) -> AppResult<Value> {
         let mut jar = parse_cookie_header_input(raw_cookie)?;
 
-        let session_resp = self.http.send_raw(
-            HttpMethod::Get,
-            "/api/auth/get-session",
-            None,
-            Some(&jar),
-            true,
-        )?;
+        let session_resp =
+            self.http
+                .send_raw(HttpMethod::Get, "/api/auth/get-session", None, Some(&jar))?;
         for sc in &session_resp.set_cookies {
             apply_set_cookie(&mut jar, sc);
         }
         let me_resp = self
             .http
-            .send_raw(HttpMethod::Get, "/api/me", None, Some(&jar), false)?;
+            .send_raw(HttpMethod::Get, "/api/me", None, Some(&jar))?;
         for sc in &me_resp.set_cookies {
             apply_set_cookie(&mut jar, sc);
         }
@@ -478,7 +352,6 @@ impl MirapoiClient {
                 "/api/auth/sign-out",
                 Some(&body),
                 Some(&state.cookies),
-                true,
             ) {
                 Ok(r) => json!({ "attempted": true, "status": r.status }),
                 Err(e) => json!({ "attempted": true, "error": e.to_string() }),
@@ -496,138 +369,85 @@ impl MirapoiClient {
         }))
     }
 
-    pub fn auth_email_change_start(&self, new_email: &str, dry_run: bool) -> AppResult<Value> {
-        let new_email = validate_email(new_email)?;
-        let req = RequestEmailChangeRequest { new_email };
-        let body = serde_json::to_value(&req).unwrap();
-        if dry_run {
-            return Ok(dry_run_preview(
-                "POST",
-                "/api/auth/email-otp/request-email-change",
-                Some(&body),
-            ));
-        }
-        self.authed_request(
-            HttpMethod::Post,
-            "/api/auth/email-otp/request-email-change",
-            Some(&body),
-            true,
-        )
-    }
-
-    pub fn auth_email_change_verify(
-        &self,
-        new_email: &str,
-        otp: &str,
-        dry_run: bool,
-    ) -> AppResult<Value> {
-        let new_email = validate_email(new_email)?;
-        let otp = normalize_six_digit_code("otp", otp)?;
-        let req = ConfirmEmailChangeRequest { new_email, otp };
-        let body = serde_json::to_value(&req).unwrap();
-        if dry_run {
-            let redacted = json!({
-                "newEmail": req.new_email,
-                "otp": "<redacted:6-digits>",
-            });
-            return Ok(dry_run_preview(
-                "POST",
-                "/api/auth/email-otp/change-email",
-                Some(&redacted),
-            ));
-        }
-        self.authed_request(
-            HttpMethod::Post,
-            "/api/auth/email-otp/change-email",
-            Some(&body),
-            true,
-        )
-    }
-
     // ---- Earn & Mutations ----
 
     pub fn claim_daily_bonus(&self, dry_run: bool) -> AppResult<Value> {
         if dry_run {
             return Ok(dry_run_preview("POST", "/api/bonus/daily", None));
         }
-        self.authed_request(HttpMethod::Post, "/api/bonus/daily", None, false)
+        self.authed_request(HttpMethod::Post, "/api/bonus/daily", None)
     }
 
-    pub fn place_bet(
+    pub fn place_prediction(
         &self,
         question_id: &str,
-        option_index: u32,
-        stake: u64,
+        outcome_index: u32,
+        amount: u64,
         key: Option<&str>,
         dry_run: bool,
     ) -> AppResult<Value> {
         let question_id = validate_uuid("question_id", question_id)?;
-        let stake = validate_stake(stake)?;
+        let amount = validate_amount(amount)?;
         let key = match key {
             Some(k) => validate_uuid("key", k)?,
             None => new_idempotency_key(),
         };
-        let req = BetPlaceRequest {
+        let req = PredictionPlaceRequest {
             question_id,
-            option_index,
-            stake,
+            outcome_index,
+            amount,
             key,
         };
         let body = serde_json::to_value(&req).unwrap();
         if dry_run {
-            return Ok(dry_run_preview("POST", "/api/bets", Some(&body)));
+            return Ok(dry_run_preview("POST", "/api/predictions", Some(&body)));
         }
-        self.authed_request(HttpMethod::Post, "/api/bets", Some(&body), false)
+        self.authed_request(HttpMethod::Post, "/api/predictions", Some(&body))
     }
 
-    pub fn update_bet(
+    pub fn increase_prediction(
         &self,
-        bet_id: &str,
-        option_index: u32,
-        stake: u64,
+        prediction_id: &str,
+        amount: u64,
         key: Option<&str>,
         dry_run: bool,
     ) -> AppResult<Value> {
-        let bet_id = validate_uuid("bet_id", bet_id)?;
-        let stake = validate_stake(stake)?;
+        let prediction_id = validate_uuid("prediction_id", prediction_id)?;
+        let amount = validate_amount(amount)?;
         let key = match key {
             Some(k) => validate_uuid("key", k)?,
             None => new_idempotency_key(),
         };
-        let req = BetUpdateRequest {
-            option_index,
-            stake,
-            key,
-        };
-        let path = format!("/api/bets/{bet_id}");
+        let req = PredictionIncreaseRequest { amount, key };
+        let path = format!("/api/predictions/{prediction_id}/increase");
         let body = serde_json::to_value(&req).unwrap();
         if dry_run {
-            return Ok(dry_run_preview("PATCH", &path, Some(&body)));
+            return Ok(dry_run_preview("POST", &path, Some(&body)));
         }
-        self.authed_request(HttpMethod::Patch, &path, Some(&body), false)
+        self.authed_request(HttpMethod::Post, &path, Some(&body))
     }
 
-    pub fn cancel_bet(&self, bet_id: &str, dry_run: bool) -> AppResult<Value> {
-        let bet_id = validate_uuid("bet_id", bet_id)?;
-        let path = format!("/api/bets/{bet_id}");
+    pub fn cancel_prediction(&self, prediction_id: &str, dry_run: bool) -> AppResult<Value> {
+        let prediction_id = validate_uuid("prediction_id", prediction_id)?;
+        let path = format!("/api/predictions/{prediction_id}");
         if dry_run {
             return Ok(dry_run_preview("DELETE", &path, None));
         }
-        self.authed_request(HttpMethod::Delete, &path, None, false)
+        self.authed_request(HttpMethod::Delete, &path, None)
     }
 
-    pub fn claim(&self, position_id: &str, receive_as: &str, dry_run: bool) -> AppResult<Value> {
-        let position_id = validate_uuid("position_id", position_id)?;
+    pub fn claim(&self, prediction_id: &str, receive_as: &str, dry_run: bool) -> AppResult<Value> {
+        let prediction_id = validate_uuid("prediction_id", prediction_id)?;
         let receive_as = validate_currency(receive_as)?;
         let req = ClaimRequest {
-            position_id,
+            prediction_id,
             receive_as,
         };
         let body = serde_json::to_value(&req).unwrap();
         if dry_run {
             return Ok(dry_run_preview("POST", "/api/claims", Some(&body)));
         }
-        self.authed_request(HttpMethod::Post, "/api/claims", Some(&body), false)
+        self.authed_request(HttpMethod::Post, "/api/claims", Some(&body))
     }
 
     pub fn claim_all(&self, receive_as: &str, dry_run: bool) -> AppResult<Value> {
@@ -637,7 +457,7 @@ impl MirapoiClient {
         if dry_run {
             return Ok(dry_run_preview("POST", "/api/claims/all", Some(&body)));
         }
-        self.authed_request(HttpMethod::Post, "/api/claims/all", Some(&body), false)
+        self.authed_request(HttpMethod::Post, "/api/claims/all", Some(&body))
     }
 
     pub fn redeem_gift(
@@ -654,9 +474,9 @@ impl MirapoiClient {
         let req = RedeemRequest { gift_item_id, key };
         let body = serde_json::to_value(&req).unwrap();
         if dry_run {
-            return Ok(dry_run_preview("POST", "/api/redemptions", Some(&body)));
+            return Ok(dry_run_preview("POST", "/api/exchanges", Some(&body)));
         }
-        self.authed_request(HttpMethod::Post, "/api/redemptions", Some(&body), false)
+        self.authed_request(HttpMethod::Post, "/api/exchanges", Some(&body))
     }
 
     pub fn redeem_referral(&self, code: &str, dry_run: bool) -> AppResult<Value> {
@@ -664,18 +484,9 @@ impl MirapoiClient {
         let req = ReferralRedeemRequest { code };
         let body = serde_json::to_value(&req).unwrap();
         if dry_run {
-            return Ok(dry_run_preview("POST", "/api/referral/redeem", Some(&body)));
+            return Ok(dry_run_preview("POST", "/api/referral/apply", Some(&body)));
         }
-        self.authed_request(HttpMethod::Post, "/api/referral/redeem", Some(&body), false)
-    }
-
-    pub fn update_profile(&self, req: ProfileUpdateRequest, dry_run: bool) -> AppResult<Value> {
-        validate_profile_update(&req)?;
-        let body = serde_json::to_value(&req).unwrap();
-        if dry_run {
-            return Ok(dry_run_preview("PATCH", "/api/me/profile", Some(&body)));
-        }
-        self.authed_request(HttpMethod::Patch, "/api/me/profile", Some(&body), false)
+        self.authed_request(HttpMethod::Post, "/api/referral/apply", Some(&body))
     }
 
     pub fn update_display_name(&self, name: &str, dry_run: bool) -> AppResult<Value> {
@@ -689,35 +500,7 @@ impl MirapoiClient {
                 Some(&body),
             ));
         }
-        self.authed_request(HttpMethod::Post, "/api/auth/update-user", Some(&body), true)
-    }
-
-    /// オンボーディング完了は、現行サーバーに JSON 経路が存在しないことを実測済み。
-    /// `/api/me/onboarding/complete` は GET/POST とも 406 で、存在しないダミーパスと同じ応答になる。
-    /// 未実測の書き込みを成功扱いに見せないため、送信前に明示的なエラーで止める。
-    pub fn complete_onboarding(&self, dry_run: bool) -> AppResult<Value> {
-        if dry_run {
-            return Err(AppError::JsonRouteUnavailable {
-                status: 406,
-                message: "このエンドポイントは現在 JSON API を提供していません".to_string(),
-                endpoint: "POST /api/me/onboarding/complete".to_string(),
-                body: None,
-                hints: vec![
-                    "実測: POST /api/me/onboarding/complete は 406 を返し、存在しないパスと同一応答".to_string(),
-                    "オンボーディングはアプリ本体の画面からのみ完了できます".to_string(),
-                ],
-            });
-        }
-        Err(AppError::JsonRouteUnavailable {
-            status: 406,
-            message: "オンボーディング完了の JSON API は現行サーバーに存在しません".to_string(),
-            endpoint: "POST /api/me/onboarding/complete".to_string(),
-            body: None,
-            hints: vec![
-                "実測で 406（Only HTML requests）を確認済み。認証切れではありません".to_string(),
-                "この操作はアプリ本体から実行してください".to_string(),
-            ],
-        })
+        self.authed_request(HttpMethod::Post, "/api/auth/update-user", Some(&body))
     }
 
     pub fn phone_start(&self, phone_number: &str, dry_run: bool) -> AppResult<Value> {
@@ -727,7 +510,7 @@ impl MirapoiClient {
         if dry_run {
             return Ok(dry_run_preview("POST", "/api/me/phone/start", Some(&body)));
         }
-        self.authed_request(HttpMethod::Post, "/api/me/phone/start", Some(&body), false)
+        self.authed_request(HttpMethod::Post, "/api/me/phone/start", Some(&body))
     }
 
     pub fn phone_check(&self, phone_number: &str, code: &str, dry_run: bool) -> AppResult<Value> {
@@ -746,29 +529,30 @@ impl MirapoiClient {
                 Some(&redacted),
             ));
         }
-        self.authed_request(HttpMethod::Post, "/api/me/phone/check", Some(&body), false)
+        self.authed_request(HttpMethod::Post, "/api/me/phone/check", Some(&body))
     }
 
     pub fn mark_notifications_read(
         &self,
-        all: bool,
+        id: Option<&str>,
         ids: Option<Vec<String>>,
         dry_run: bool,
     ) -> AppResult<Value> {
-        let req = match (all, ids) {
-            (true, None) => MarkNotificationsReadRequest::All { all: true },
-            (false, Some(raw_ids)) => {
-                let valid = validate_notification_ids(&raw_ids)?;
-                MarkNotificationsReadRequest::Ids { ids: valid }
-            }
-            (true, Some(_)) => {
+        let req = match (id, ids) {
+            (Some(raw_id), None) => MarkNotificationsReadRequest::Id {
+                id: validate_uuid("notification_id", raw_id)?,
+            },
+            (None, Some(raw_ids)) => MarkNotificationsReadRequest::Ids {
+                ids: validate_notification_ids(&raw_ids)?,
+            },
+            (Some(_), Some(_)) => {
                 return Err(AppError::Validation(
-                    "--all と --ids は同時に指定できません".to_string(),
+                    "--id と --ids は同時に指定できません".to_string(),
                 ));
             }
-            (false, None) => {
+            (None, None) => {
                 return Err(AppError::Validation(
-                    "--all または --ids のいずれかを指定してください".to_string(),
+                    "--id または --ids のいずれかを指定してください".to_string(),
                 ));
             }
         };
@@ -780,21 +564,26 @@ impl MirapoiClient {
                 Some(&body),
             ));
         }
-        self.authed_request(
-            HttpMethod::Post,
-            "/api/notifications/read",
-            Some(&body),
-            false,
-        )
+        self.authed_request(HttpMethod::Post, "/api/notifications/read", Some(&body))
     }
 
-    pub fn set_push_enabled(&self, enabled: bool, dry_run: bool) -> AppResult<Value> {
-        let req = SetPushEnabledRequest { enabled };
+    pub fn set_push_enabled(
+        &self,
+        enabled: bool,
+        channel: &str,
+        dry_run: bool,
+    ) -> AppResult<Value> {
+        let channel = validate_push_preference_channel(channel)?;
+        let req = match channel.as_str() {
+            "results" => PushPreferenceRequest::Results { results: enabled },
+            "offers" => PushPreferenceRequest::Offers { offers: enabled },
+            _ => unreachable!("validated push preference channel"),
+        };
         let body = serde_json::to_value(&req).unwrap();
         if dry_run {
             return Ok(dry_run_preview("PATCH", "/api/push-tokens", Some(&body)));
         }
-        self.authed_request(HttpMethod::Patch, "/api/push-tokens", Some(&body), false)
+        self.authed_request(HttpMethod::Patch, "/api/push-tokens", Some(&body))
     }
 }
 

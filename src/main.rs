@@ -71,14 +71,29 @@ fn run(raw_args: &[String]) -> AppResult<()> {
         Command::HowToPlay => ("how-to-play", client.get_how_to_play()?),
         Command::Me => ("me", client.get_me()?),
         Command::Questions {
-            status,
-            category,
+            tab,
+            subcategory,
+            sort,
             cursor,
+            limit,
         } => (
             "questions",
-            client.get_questions(&status, category.as_deref(), cursor.as_deref())?,
+            client.get_questions(
+                tab.as_deref(),
+                subcategory.as_deref(),
+                sort.as_deref(),
+                cursor.as_deref(),
+                limit,
+            )?,
         ),
         Command::Question { id } => ("question", client.get_question(&id)?),
+        Command::QuestionHistory { id, range } => (
+            "question-history",
+            client.get_question_history(&id, range.as_deref())?,
+        ),
+        Command::HomeTabs => ("home-tabs", client.get_home_tabs()?),
+        Command::OpenSubcategories => ("open-subcategories", client.get_open_subcategories()?),
+        Command::FeaturedQuestions => ("featured-questions", client.get_featured_questions()?),
         Command::Predictions => ("predictions", client.get_predictions()?),
         Command::History => ("history", client.get_ledger_history()?),
         Command::BonusStatus => ("bonus", client.get_daily_bonus_status()?),
@@ -91,105 +106,106 @@ fn run(raw_args: &[String]) -> AppResult<()> {
         }
         Command::Missions { one_time } => ("missions", client.get_daily_missions(one_time)?),
         Command::Gifts => ("gifts", client.get_gifts()?),
-        Command::Redemptions => ("redemptions", client.get_redemptions()?),
-        Command::RedemptionsCap => ("redemptions-cap", client.get_redemptions_monthly_cap()?),
-        Command::RedemptionCode { id } => {
-            ("redemption-code", client.get_redemption_gift_code(&id)?)
-        }
+        Command::Exchanges => ("exchanges", client.get_exchanges()?),
+        Command::ExchangesLimits => ("exchanges-limits", client.get_exchanges_limits()?),
+        Command::ExchangeCode { id } => ("exchange-code", client.get_exchange_gift_code(&id)?),
         Command::ReferralStatus => ("referral", client.get_referral()?),
         Command::ReferralRedeem { code, flags } => {
             confirm_mutation(
                 &flags,
-                &format!("紹介コード適用 (POST /api/referral/redeem, code={code})"),
+                &format!("紹介コード適用 (POST /api/referral/apply, code={code})"),
             )?;
             (
                 "referral-redeem",
                 client.redeem_referral(&code, flags.dry_run)?,
             )
         }
-        Command::Notifications { limit } => ("notifications", client.get_notifications(limit)?),
-        Command::NotificationsRead { all, ids, flags } => {
+        Command::Notifications { limit, before } => (
+            "notifications",
+            client.get_notifications(limit, before.as_deref())?,
+        ),
+        Command::NotificationsRead { id, ids, flags } => {
             confirm_mutation(&flags, "通知既読化 (POST /api/notifications/read)")?;
             (
                 "notifications-read",
-                client.mark_notifications_read(all, ids, flags.dry_run)?,
-            )
-        }
-        Command::OnboardingStatus => ("onboarding", client.get_onboarding_first_bet()?),
-        Command::OnboardingComplete(flags) => {
-            confirm_mutation(
-                &flags,
-                "オンボーディング完了 (POST /api/me/onboarding/complete)",
-            )?;
-            (
-                "onboarding-complete",
-                client.complete_onboarding(flags.dry_run)?,
+                client.mark_notifications_read(id.as_deref(), ids, flags.dry_run)?,
             )
         }
         Command::Offerwall { provider } => ("offerwall", client.get_offerwall_link(&provider)?),
+        Command::Hakone => ("hakone", client.get_hakone()?),
         Command::BetPlace {
             question_id,
-            option_index,
-            stake,
+            outcome_index,
+            amount,
             key,
             flags,
         } => {
             confirm_mutation(
                 &flags,
                 &format!(
-                    "予想ベット送信 (POST /api/bets, questionId={question_id}, optionIndex={option_index}, stake={stake})"
+                    "予想送信 (POST /api/predictions, questionId={question_id}, outcomeIndex={outcome_index}, amount={amount})"
                 ),
             )?;
             (
                 "bet-place",
-                client.place_bet(
+                client.place_prediction(
                     &question_id,
-                    option_index,
-                    stake,
+                    outcome_index,
+                    amount,
                     key.as_deref(),
                     flags.dry_run,
                 )?,
             )
         }
-        Command::BetUpdate {
-            bet_id,
-            option_index,
-            stake,
+        Command::BetIncrease {
+            prediction_id,
+            amount,
             key,
             flags,
         } => {
             confirm_mutation(
                 &flags,
                 &format!(
-                    "予想ベット変更 (PATCH /api/bets/{bet_id}, optionIndex={option_index}, stake={stake})"
+                    "予想増額 (POST /api/predictions/{prediction_id}/increase, amount={amount})"
                 ),
             )?;
             (
-                "bet-update",
-                client.update_bet(&bet_id, option_index, stake, key.as_deref(), flags.dry_run)?,
+                "bet-increase",
+                client.increase_prediction(
+                    &prediction_id,
+                    amount,
+                    key.as_deref(),
+                    flags.dry_run,
+                )?,
             )
         }
-        Command::BetCancel { bet_id, flags } => {
+        Command::BetCancel {
+            prediction_id,
+            flags,
+        } => {
             confirm_mutation(
                 &flags,
-                &format!("予想ベット取消 (DELETE /api/bets/{bet_id})"),
+                &format!("予想取消 (DELETE /api/predictions/{prediction_id})"),
             )?;
-            ("bet-cancel", client.cancel_bet(&bet_id, flags.dry_run)?)
+            (
+                "bet-cancel",
+                client.cancel_prediction(&prediction_id, flags.dry_run)?,
+            )
         }
         Command::Claim {
-            position_id,
+            prediction_id,
             receive_as,
             flags,
         } => {
             confirm_mutation(
                 &flags,
                 &format!(
-                    "配当受取 (POST /api/claims, positionId={position_id}, receiveAs={receive_as})"
+                    "配当受取 (POST /api/claims, predictionId={prediction_id}, receiveAs={receive_as})"
                 ),
             )?;
             (
                 "claim",
-                client.claim(&position_id, &receive_as, flags.dry_run)?,
+                client.claim(&prediction_id, &receive_as, flags.dry_run)?,
             )
         }
         Command::ClaimAll { receive_as, flags } => {
@@ -206,16 +222,12 @@ fn run(raw_args: &[String]) -> AppResult<()> {
         } => {
             confirm_mutation(
                 &flags,
-                &format!("ギフト交換・ポイント消費 (POST /api/redemptions, giftItemId={gift_id})"),
+                &format!("ギフト交換・コイン消費 (POST /api/exchanges, giftItemId={gift_id})"),
             )?;
             (
                 "redeem",
                 client.redeem_gift(&gift_id, key.as_deref(), flags.dry_run)?,
             )
-        }
-        Command::ProfileUpdate { req, flags } => {
-            confirm_mutation(&flags, "プロフィール更新 (PATCH /api/me/profile)")?;
-            ("profile-update", client.update_profile(req, flags.dry_run)?)
         }
         Command::ProfileUpdateName { name, flags } => {
             confirm_mutation(
@@ -238,42 +250,23 @@ fn run(raw_args: &[String]) -> AppResult<()> {
                 client.phone_check(&phone, &code, flags.dry_run)?,
             )
         }
-        Command::PushEnabled { enabled, flags } => {
-            confirm_mutation(
-                &flags,
-                &format!("プッシュ通知設定変更 (PATCH /api/push-tokens, enabled={enabled})"),
-            )?;
-            (
-                "push-enabled",
-                client.set_push_enabled(enabled, flags.dry_run)?,
-            )
-        }
-        Command::AuthStatus { verify } => ("auth-status", client.auth_status(verify)?),
-        Command::AuthLoginStart { email, flags } => {
-            confirm_mutation(
-                &flags,
-                &format!("メール OTP 送信 (POST /api/auth/email-otp/send-verification-otp, email={email})"),
-            )?;
-            (
-                "auth-login-start",
-                client.auth_login_start(&email, flags.dry_run)?,
-            )
-        }
-        Command::AuthLoginVerify {
-            email,
-            otp,
-            name,
+        Command::PushEnabled {
+            channel,
+            enabled,
             flags,
         } => {
             confirm_mutation(
                 &flags,
-                &format!("メール OTP ログイン検証・状態保存 (POST /api/auth/sign-in/email-otp, email={email})"),
+                &format!(
+                    "プッシュ通知設定変更 (PATCH /api/push-tokens, channel={channel}, enabled={enabled})"
+                ),
             )?;
             (
-                "auth-login-verify",
-                client.auth_login_verify(&email, &otp, name.as_deref(), flags.dry_run)?,
+                "push-enabled",
+                client.set_push_enabled(enabled, &channel, flags.dry_run)?,
             )
         }
+        Command::AuthStatus { verify } => ("auth-status", client.auth_status(verify)?),
         Command::AuthImport {
             cookie,
             from_stdin,
@@ -292,30 +285,6 @@ fn run(raw_args: &[String]) -> AppResult<()> {
                 "サインアウトおよびローカル状態削除 (POST /api/auth/sign-out)",
             )?;
             ("auth-logout", client.auth_logout(flags.dry_run)?)
-        }
-        Command::AuthEmailChangeStart { new_email, flags } => {
-            confirm_mutation(
-                &flags,
-                &format!("メールアドレス変更 OTP 送信 (newEmail={new_email})"),
-            )?;
-            (
-                "auth-email-change-start",
-                client.auth_email_change_start(&new_email, flags.dry_run)?,
-            )
-        }
-        Command::AuthEmailChangeVerify {
-            new_email,
-            otp,
-            flags,
-        } => {
-            confirm_mutation(
-                &flags,
-                &format!("メールアドレス変更確定 (newEmail={new_email})"),
-            )?;
-            (
-                "auth-email-change-verify",
-                client.auth_email_change_verify(&new_email, &otp, flags.dry_run)?,
-            )
         }
         Command::Version | Command::Help => unreachable!(),
     };
