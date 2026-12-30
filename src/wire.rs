@@ -433,11 +433,14 @@ pub fn validate_question_limit(limit: u32) -> AppResult<u32> {
     Ok(limit)
 }
 
-/// 新 API は `points` / `coins` を使う。旧 CLI の単数形も受け付けて正規化する。
+/// 新 API は `points`（予想用） / `coins`（交換用）を使う。
+/// 旧 CLI の単数形は当時の意味を保って変換する: 旧 `coin`（予想用）→ `points`、旧 `point`（交換用）→ `coins`。
 pub fn validate_currency(value: &str) -> AppResult<String> {
     match value.trim().to_ascii_lowercase().as_str() {
-        "coins" | "coin" => Ok("coins".to_string()),
-        "points" | "point" => Ok("points".to_string()),
+        "points" => Ok("points".to_string()),
+        "coins" => Ok("coins".to_string()),
+        "coin" => Ok("points".to_string()),
+        "point" => Ok("coins".to_string()),
         other => Err(AppError::Validation(format!(
             "receive-as は {} のいずれかを指定してください: {other}",
             CURRENCIES.join(" / ")
@@ -753,11 +756,11 @@ mod tests {
     }
 
     #[test]
-    fn currency_normalization_accepts_new_plural_and_old_singular() {
+    fn currency_normalization_accepts_new_plural_and_maps_old_singular() {
         assert_eq!(validate_currency("coins").unwrap(), "coins");
-        assert_eq!(validate_currency("coin").unwrap(), "coins");
         assert_eq!(validate_currency("points").unwrap(), "points");
-        assert_eq!(validate_currency("point").unwrap(), "points");
+        assert_eq!(validate_currency("coin").unwrap(), "points");
+        assert_eq!(validate_currency("point").unwrap(), "coins");
         assert!(validate_currency("yen").is_err());
     }
 

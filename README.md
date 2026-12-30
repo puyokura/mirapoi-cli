@@ -167,7 +167,7 @@ mirapoi push-enabled --channel results --enabled false --dry-run
 ```
 
 - `bet place` は旧 `--option` / `--stake` も `--outcome` / `--amount` の別名として受け付けます。
-- `claim` は旧 `--position-id` も受け付けます。`--receive-as` は現行の `points` / `coins` のほか、旧 `point` / `coin` を正規化して送信します。
+- `claim` は旧 `--position-id` も受け付けます。`--receive-as` は現行の `points`（予想用）/ `coins`（交換用）のほか、旧 `coin` を `points`、旧 `point` を `coins` に変換して受け付けます。
 - `referral redeem` は `referral apply` も別名として受け付けます。
 - 旧版の `auth login-start` / `auth login-verify` / `auth email-change-start` / `auth email-change-verify`、`onboarding status` / `onboarding complete`、`profile update`、`bet update`、`notifications-read --all` は現行 API で廃止されたため削除しました。
 

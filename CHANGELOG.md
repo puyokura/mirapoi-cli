@@ -3,6 +3,21 @@
 このプロジェクトの変更履歴は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) と
 [Semantic Versioning](https://semver.org/lang/ja/) に従います。
 
+## [0.1.6] - 2026-12-30
+
+### 変更点
+
+- 配当受取の旧通貨名変換を修正しました。旧 CLI の `coin`（予想用）は現行の `points`、旧 `point`（交換用）は現行の `coins` に変換します。0.1.5 では旧名を逆方向に変換していました。
+
+### 新機能
+
+- なし
+
+### 注意点
+
+- 現行の `points` / `coins` を明示指定した場合はそのまま送信します。
+- 旧 `coin` / `point` は当時の意味を保って変換するため、現行の `coins` を受け取りたい場合は `--receive-as coins` を指定してください。
+
 ## [0.1.5] - 2026-12-30
 
 ### 変更点
@@ -11,7 +26,7 @@
 - `questions` のクエリを `tab` / `subcategory` / `sort` / `cursor` / `limit` に変更しました。`sort` は `recommended` / `volume` / `published` / `closes` / `contested`、`tab` は `home-tabs` のキーを指定します。旧 `--status` / `--category` は廃止しました。
 - ギフト交換 API を `/api/redemptions*` から `/api/exchanges*` へ移行しました。CLI は `exchanges` / `exchanges-limits` / `exchange-code` を追加し、旧 `redemptions` / `redemptions-cap` / `redemption-code` を別名として残しました。ギフト一覧の必要コストは `coinCost`、交換履歴は `giftName` / `coinAmount` になりました。
 - 予想系 API を `/api/bets*` から `/api/predictions*` へ移行しました。新規予想は `POST /api/predictions`（`questionId` / `outcomeIndex` / `amount` / `key`）、増額は `POST /api/predictions/:id/increase`（`amount` / `key`）、取消は `DELETE /api/predictions/:id` です。CLI は `bet increase` を追加し、`bet update` を廃止しました。
-- 配当受取は `positionId` から `predictionId` に変わり、通貨は `points` / `coins` になりました。CLI は `--prediction-id` を追加し、旧 `--position-id` と旧 `coin` / `point` 表記も正規化して受け付けます。
+- 配当受取は `positionId` から `predictionId` に変わり、通貨は `points` / `coins` になりました。CLI は `--prediction-id` を追加し、旧 `--position-id` も受け付けます。旧 `coin`（予想用）は `points`、旧 `point`（交換用）は `coins` に変換します。
 - 紹介コード適用先を `/api/referral/apply` に変更しました。紹介コードは英大文字・数字の 8 文字で検証します。
 - 通知の既読 API は `{id}` または `{ids}` のみになり、`all` は廃止しました。CLI は `notifications-read --id` / `--ids` に変更し、一覧に `--before <UUID>` を追加しました。
 - プッシュ通知設定はカテゴリ別（`results` / `offers`）の boolean になりました。CLI は `push-enabled --channel results|offers --enabled true|false` に変更しました。

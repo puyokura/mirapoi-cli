@@ -1045,7 +1045,7 @@ fn cli_mutations_confirmation_dry_run_and_exit_code_separation() {
         (
             "POST",
             "/api/claims".to_string(),
-            Some(json!({"predictionId": SAMPLE_UUID_2, "receiveAs": "coins"})),
+            Some(json!({"predictionId": SAMPLE_UUID_2, "receiveAs": "points"})),
         ),
         (
             "POST",
